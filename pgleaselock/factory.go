@@ -30,6 +30,11 @@ func (f *Factory) Migrate(ctx context.Context) error {
 // row locked (a VerifyTx in progress), even if the lease has expired:
 // a takeover never happens under an open fenced transaction.
 //
+// The refusal is a *LeaseError that unwraps to ErrLocked and carries
+// the held key, its CurrentFence, ExpiresAt and Owner, read by the
+// same statement that found the lease held. In semaphore mode it
+// describes slot 0.
+//
 // Acquire does not wait for row locks (it uses FOR UPDATE SKIP
 // LOCKED); the one wait left is on another transaction's in-flight
 // first insert of the same new key.
@@ -41,7 +46,9 @@ func (f *Factory) Acquire(ctx context.Context, name string, opts ...Option) (*Ho
 // or nothing. Names are de-duplicated and taken in sorted order, so
 // two callers asking for overlapping sets in any order cannot
 // deadlock. If any name has a live lease, nothing is taken, no fence
-// moves, and the error wraps [ErrLocked] and names the key.
+// moves, and the error is a *LeaseError that unwraps to [ErrLocked]
+// and describes the first held key in sorted order (its CurrentFence,
+// ExpiresAt and Owner), read inside the same transaction.
 //
 // Semaphore mode ([WithMaxConcurrent] > 1) is not supported here.
 func (f *Factory) AcquireAll(ctx context.Context, names []string, opts ...Option) (*Group, error) {

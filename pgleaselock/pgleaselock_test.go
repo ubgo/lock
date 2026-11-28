@@ -446,6 +446,72 @@ func TestAcquireAllSortedAndAllOrNothing(t *testing.T) {
 	}
 }
 
+// A refused Acquire names the held lease in a *LeaseError read by the
+// same statement: key, current fence, expiry and owner.
+func TestAcquireLockedReportsHeldLease(t *testing.T) {
+	db, opt := setup(t)
+	f := pgleaselock.NewFactory(db, opt)
+	h, err := f.Acquire(ctx, "report", pgleaselock.WithOwner("worker-alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = h.Release() }()
+
+	_, err = f.Acquire(ctx, "report", pgleaselock.WithOwner("worker-bob"))
+	if !errors.Is(err, pgleaselock.ErrLocked) {
+		t.Fatalf("got %v, want ErrLocked", err)
+	}
+	var le *pgleaselock.LeaseError
+	if !errors.As(err, &le) {
+		t.Fatalf("got %T %v, want *LeaseError", err, err)
+	}
+	if le.Key != "report" || le.Fence != 0 || le.CurrentFence != h.Token() ||
+		!le.ExpiresAt.Equal(h.ExpiresAt()) || le.Owner != "worker-alice" {
+		t.Fatalf("LeaseError details: %+v, holder fence %d expires %v", le, h.Token(), h.ExpiresAt())
+	}
+
+	// The backend-agnostic adapter still maps to lock.ErrLocked.
+	if _, err := f.AsLocker().Acquire(ctx, "report"); !errors.Is(err, lock.ErrLocked) {
+		t.Fatalf("AsLocker: got %v, want lock.ErrLocked", err)
+	}
+}
+
+// A refused AcquireAll names the first held key in sorted order, with
+// its fence, expiry and owner.
+func TestAcquireAllLockedReportsFirstHeldKey(t *testing.T) {
+	db, opt := setup(t)
+	f := pgleaselock.NewFactory(db, opt)
+	hd, err := f.Acquire(ctx, "d", pgleaselock.WithOwner("worker-dave"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hd.Release() }()
+	// Take "b" twice so its fence (2) differs from "d"'s (1).
+	hb, err := f.Acquire(ctx, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = hb.Release()
+	hb, err = f.Acquire(ctx, "b", pgleaselock.WithOwner("worker-bob"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hb.Release() }()
+
+	_, err = f.AcquireAll(ctx, []string{"d", "c", "b", "a"})
+	if !errors.Is(err, pgleaselock.ErrLocked) {
+		t.Fatalf("got %v, want ErrLocked", err)
+	}
+	var le *pgleaselock.LeaseError
+	if !errors.As(err, &le) {
+		t.Fatalf("got %T %v, want *LeaseError", err, err)
+	}
+	if le.Key != "b" || le.CurrentFence != 2 || le.CurrentFence != hb.Token() ||
+		!le.ExpiresAt.Equal(hb.ExpiresAt()) || le.Owner != "worker-bob" {
+		t.Fatalf("LeaseError details: %+v, holder fence %d expires %v", le, hb.Token(), hb.ExpiresAt())
+	}
+}
+
 // Two callers asking for overlapping key sets in opposite orders, each
 // also verifying inside a transaction, never deadlock (Postgres would
 // report SQLSTATE 40P01 if they did).

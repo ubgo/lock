@@ -167,18 +167,24 @@ func (g *Group) Err() error
 
 | Error | When |
 |---|---|
-| `ErrLocked` | Acquire: the lease is live, or its row is locked by a fenced transaction. Mapped to `lock.ErrLocked` by `AsLocker`. |
+| `ErrLocked` | Acquire / AcquireAll: the lease is live, or its row is locked by a fenced transaction. Returned as a `*LeaseError` that names the held key. Mapped to `lock.ErrLocked` by `AsLocker`. |
 | `ErrLockLost` | The fence moved: someone else took the lease. |
 | `ErrLeaseExpired` | The fence is still yours but the lease expired or was released. |
 | `ErrReleased` | `Extend` after `Release`. |
-| `*LeaseError` | Carries key, your fence, the current fence and expiry; unwraps to `ErrLockLost` or `ErrLeaseExpired`. |
+| `*LeaseError` | Carries key, your fence, the current fence, expiry and owner; unwraps to `ErrLocked`, `ErrLockLost` or `ErrLeaseExpired`. For `ErrLocked` it describes the lease in the way (for `AcquireAll`, the first held key in sorted order; in semaphore mode, slot 0), read by the same statement that found it held, so no `Inspect` round trip is needed and nothing races with the holder's release. |
 
 ## Several locks at once
 
 ```go
 group, err := locks.AcquireAll(ctx, []string{"tenant-bob", "tenant-alice"})
-if errors.Is(err, pgleaselock.ErrLocked) {
-    return nil // one of them is busy; nothing was taken, no fence moved
+var le *pgleaselock.LeaseError
+if errors.As(err, &le) && errors.Is(err, pgleaselock.ErrLocked) {
+    // one of them is busy; nothing was taken, no fence moved
+    log.Printf("%s is held by %q (fence %d) until %v", le.Key, le.Owner, le.CurrentFence, le.ExpiresAt)
+    return nil
+}
+if err != nil {
+    return err
 }
 defer group.Release()
 
