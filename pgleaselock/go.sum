@@ -16,8 +16,8 @@ github.com/stretchr/testify v1.3.0/go.mod h1:M5WIy9Dh21IEIfnGCwXGc5bZfKNJtfHm1UV
 github.com/stretchr/testify v1.7.0/go.mod h1:6Fq8oRcR53rry900zMqJjRRixrwX3KX962/h/Wwjteg=
 github.com/stretchr/testify v1.8.1 h1:w7B6lhMri9wdJUVmEZPGGhZzrYTPvgJArz7wNPgYKsk=
 github.com/stretchr/testify v1.8.1/go.mod h1:w2LPCIKwWwSfY2zedu0+kehJoqGctiVI29o6fzry7u4=
-github.com/ubgo/lock v0.1.0 h1:ovUKuRNbHSYDZ47nIfdBlEOawfBRiQ7rsNwYZigy57k=
-github.com/ubgo/lock v0.1.0/go.mod h1:VxT6hcWSMOXHe/OrdWLqLw6wXZ6RMt2kiKCyQdLwO04=
+github.com/ubgo/lock v0.1.1 h1:naodYlua59j6DoLWllXVtVh+YyWGP/bR/RmE0fBWwo0=
+github.com/ubgo/lock v0.1.1/go.mod h1:VxT6hcWSMOXHe/OrdWLqLw6wXZ6RMt2kiKCyQdLwO04=
 golang.org/x/crypto v0.27.0 h1:GXm2NjJrPaiv/h1tb2UH8QfgC/hOf/+z0p6PT8o1w7A=
 golang.org/x/crypto v0.27.0/go.mod h1:1Xngt8kV6Dvbssa53Ziq6Eqn0HqbZi5Z6R0ZpwQzt70=
 golang.org/x/sync v0.8.0 h1:3NFvSEYkUoMifnESzZl15y791HH1qU2xm6eCJU5ZPXQ=
