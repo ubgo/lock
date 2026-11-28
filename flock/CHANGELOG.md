@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.1.3] - 2026-11-28
+
 ### Fixed
 
 - Fencing tokens are unique and strictly rising in semaphore mode too: the read-increment-write of `<name>.fence` now runs under an exclusive advisory lock on `<name>.fence.guard`. Before, slot holders acquiring at the same moment could get the same token.
