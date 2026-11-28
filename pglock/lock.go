@@ -127,17 +127,30 @@ func acquireSlot(ctx context.Context, pool *pgxpool.Pool, name string, cfg confi
 		_, _ = conn.Exec(ctx, "SET application_name = $1", "lock:"+name+"|trace:"+traceID)
 	}
 
-	// Capture txid_current() as the fencing token. Best-effort:
-	// failure leaves token=0 which Holder.Token() documents as
-	// "fencing failed for this acquire."
+	// Capture txid_current() as the fencing token. If it fails, give
+	// the lock back: a Holder never has token 0.
 	var txid uint64
-	_ = conn.QueryRow(ctx, "SELECT txid_current()").Scan(&txid)
+	if err := conn.QueryRow(ctx, "SELECT txid_current()").Scan(&txid); err != nil || txid == 0 {
+		if err == nil {
+			err = fmt.Errorf("txid_current() returned 0")
+		}
+		unlockCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+		if _, uerr := conn.Exec(unlockCtx, "SELECT pg_advisory_unlock($1)", key); uerr != nil {
+			_ = conn.Conn().Close(unlockCtx) // ending the session drops the lock
+		}
+		cancel()
+		conn.Release()
+		return nil, fmt.Errorf("pglock: txid_current: %w", err)
+	}
 
-	return &Holder{
+	h := &Holder{
 		conn:  conn,
 		key:   key,
 		token: txid,
-	}, nil
+		lost:  make(chan struct{}),
+	}
+	h.startWatch(cfg.healthCheck)
+	return h, nil
 }
 
 // outcomeFor maps an Acquire error into the stable Outcome string.

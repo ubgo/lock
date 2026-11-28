@@ -64,12 +64,15 @@ func (g *Group) Extend(ctx context.Context) error {
 	return nil
 }
 
-// Release releases every lease and joins their errors.
+// Release releases every lease and joins their errors. Like
+// [Holder.Release] it runs on its own bounded background context.
 func (g *Group) Release() error {
 	return g.ReleaseContext(context.Background())
 }
 
-// ReleaseContext is Release with ctx threaded through the statements.
+// ReleaseContext releases every lease with [Holder.ReleaseContext]:
+// each release runs on a detached, bounded context, so an ended ctx
+// still frees every lease.
 func (g *Group) ReleaseContext(ctx context.Context) error {
 	errs := make([]error, 0, len(g.holders))
 	for _, h := range g.holders {

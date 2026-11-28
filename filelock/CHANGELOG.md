@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `Release` no longer deletes another holder's marker. Each marker now carries a random `owner=` id, and `Release` deletes it only if it is still its own; otherwise it leaves the file alone and returns the new `ErrLockLost`. Before, a holder whose marker had been taken over as stale (a stale window shorter than its run) deleted the new holder's marker on release, and a third caller could acquire while the second still ran.
+- A stale marker is taken over by exactly one caller. Reading the marker, judging it stale and replacing it now run under a guard: an advisory kernel lock (`flock(2)` / `LockFileEx`) on `<marker>.guard`, held for a few system calls and dropped by the kernel if the process dies. Before, several processes that found the same stale marker at once each renamed their own marker into place and all ran (reproduced with goroutines and with separate processes). `Release` and `Sweep` take the same guard, so the ownership or staleness check and the delete cannot interleave with a takeover; Sweep's double read is gone.
+- Markers appear complete: the marker is written to a temp file and hard-linked into place (`link(2)` fails if the marker exists), so a reader never sees an empty or half-written marker and cannot misjudge one as stale. Filesystems without hard links fall back to the previous exclusive create.
+- Fencing tokens are unique and strictly rising in semaphore mode too: the read-increment-write of `<name>.fence` runs under `<name>.fence.guard`. Before, slot holders acquiring at the same moment could get the same token.
+- A Holder never has token 0, and a damaged counter is never reset: if the fence sidecar cannot be read, parsed or written, `Acquire` removes its marker and returns the error. Before, a corrupt sidecar restarted tokens at 1 (handing out tokens a downstream had already seen) and an unwritable one gave token 0.
+
+### Changed
+
+- `Release` returns `ErrLockLost` when the marker is gone (it returned nil), and it waits at most 5s for the marker's guard.
+- `<name>.lock.guard`, `<name>.<slot>.lock.guard` and `<name>.fence.guard` files stay in the lock directory; do not delete them while the names are in use. Every process sharing a directory must run this version: older versions do not take the guard.
+
 ### Changed
 
 - Doc comments: references to a `MISSION` document that is not in this repository now point to `docs/`; `flock` and `Sweep` are no longer called planned; Sweep is not logged or traced.

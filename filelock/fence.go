@@ -1,8 +1,10 @@
 package filelock
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,31 +20,30 @@ import (
 // # Single-host scope
 //
 // In ubgo/filelock, fences are stored as a sidecar file
-// `<dir>/<name>.fence` and incremented per Acquire. Within a single
-// host this provides best-effort monotonicity:
+// `<dir>/<name>.fence` and incremented once per Acquire. The
+// read-increment-write runs under the sidecar's guard (an advisory
+// kernel lock on `<name>.fence.guard`), so every Acquire of a name,
+// in singleton and semaphore mode alike, gets a token strictly greater
+// than every token handed out before it, and no two holders share one.
 //
-//   - Singleton mode (n=1): the marker file IS the critical section,
-//     so fence increments are naturally serialized across Acquires.
-//     Strict monotonicity holds.
-//   - Semaphore mode (n>1): fence increments race across concurrent
-//     slot acquires. Two near-simultaneous Acquires can read the same
-//     prior value and write the same new value, giving two holders
-//     the SAME token. Downstream "reject if token <= highest seen"
-//     consumers handle this correctly by accepting >= (and they
-//     should, since semaphore mode permits N writers anyway).
+// A token is never zero: if the sidecar cannot be read, parsed or
+// written, Acquire removes its marker again and returns the error.
+// A corrupt sidecar is reported, not silently reset to 1 (a reset
+// would hand out tokens a downstream consumer has already seen).
+//
+// The counter lives in the page cache like any file write: it
+// survives process crashes; after a host power loss it can be older
+// than the last token handed out (the sidecar is not fsynced on every
+// Acquire). Every holder of that host is gone at that point, but a
+// downstream that persisted a higher token rejects the next ones
+// until the counter passes it.
 //
 // # The same API across the family
 //
 // The same Token method is exposed by every backend in the ubgo/lock-*
-// family. Distributed backends use their store's native primitive for
-// strict monotonicity: etcd's mod_revision, Postgres' txid_current(),
-// Redis-with-Lua atomic INCR. Caller code is identical regardless of
-// backend.
-//
-// A token of zero means the fence file could not be read or written
-// (operator-visible: corrupt fence sidecar, unwritable directory).
-// Treat zero as "fencing disabled for this acquire" — acceptable for
-// best-effort uses, ignore at your peril if you depend on it.
+// family. Distributed backends use their store's native primitive:
+// etcd's revision, Postgres' txid_current() or a stored fence row,
+// a Redis counter. Caller code is identical regardless of backend.
 func (h *Holder) Token() uint64 {
 	return h.token
 }
@@ -57,39 +58,53 @@ func fencePath(dir, name string) string {
 
 // bumpFence reads the current fence value from disk, increments it,
 // writes the new value via temp-file + rename, and returns the new
-// value. Errors return zero — the caller treats zero as "fencing
-// failed for this acquire" rather than blocking the lock acquisition
-// over a sidecar write.
-func bumpFence(dir, name string) uint64 {
+// value. All of it runs under the sidecar's guard, so concurrent
+// Acquires (other slots, other processes) never read the same value.
+// A missing sidecar starts at 0 (the first token is 1); an unreadable
+// or corrupt one is an error.
+func bumpFence(ctx context.Context, dir, name string) (uint64, error) {
 	path := fencePath(dir, name)
-	prev := readFence(path)
-	next := prev + 1
-	if err := writeFence(path, next); err != nil {
-		return 0
+	var next uint64
+	err := withGuard(ctx, path, func() error {
+		prev, err := readFence(path)
+		if err != nil {
+			return err
+		}
+		if prev == math.MaxUint64 {
+			return fmt.Errorf("filelock: fence %s is at its maximum", path)
+		}
+		next = prev + 1
+		return writeFence(path, next)
+	})
+	if err != nil {
+		return 0, err
 	}
-	return next
+	return next, nil
 }
 
-// readFence reads the decimal uint64 from path. Returns 0 on any
-// error: missing file (first acquire), permission, malformed contents.
-// We never want a fence read failure to crash Acquire — fencing is
-// best-effort additional info, not the primary lock mechanism.
-func readFence(path string) uint64 {
+// readFence reads the decimal uint64 from path. A missing file is 0
+// (first acquire); any other read error or malformed content is an
+// error, so a damaged counter is never reset to 0 silently.
+func readFence(path string) (uint64, error) {
 	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("filelock: read fence: %w", err)
 	}
 	s := strings.TrimSpace(string(data))
 	v, err := strconv.ParseUint(s, 10, 64)
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("filelock: fence %s is corrupt (%q): %w", path, s, err)
 	}
-	return v
+	return v, nil
 }
 
 // writeFence atomically replaces path with v. Uses temp file + rename
 // so a partial write never produces a half-readable fence file —
 // readFence either sees the old value or the new one, never garbage.
+// The caller holds the sidecar's guard.
 func writeFence(path string, v uint64) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".filelock-fence-*")
@@ -108,11 +123,7 @@ func writeFence(path string, v uint64) error {
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
-		// Concurrent rename collision — ignore; the other writer's
-		// value will be the next prev for our caller's retry.
-		if !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("filelock: fence rename: %w", err)
-		}
+		return fmt.Errorf("filelock: fence rename: %w", err)
 	}
 	return nil
 }

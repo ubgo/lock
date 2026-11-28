@@ -35,7 +35,7 @@ against `lock.Locker` can `Acquire`/`Release` only. To use
 fencing or semaphore, you need the concrete `*<backend>.Factory`.
 This is intentional — see the design rationale in [`comparison.md`](./comparison.md) — but it means polymorphic consumers must give up the rich features.
 
-Two more things the interface hides. The concrete methods return `<backend>.ErrLocked`, not `lock.ErrLocked`; only the `AsLocker()` adapter translates, so `errors.Is(err, lock.ErrLocked)` on a direct `Factory.Acquire` error is false. And `lock.Holder.Release()` takes no context: the network backends' adapters release with the context that was passed to `Acquire`, so if that context has ended by release time, redislock and pgleaselock fail to release (the lock stays until its TTL), pglock closes the connection to drop the lock, and etcdlock still revokes its lease.
+One more thing the interface hides: the concrete methods return `<backend>.ErrLocked`, not `lock.ErrLocked`; only the `AsLocker()` adapter translates, so `errors.Is(err, lock.ErrLocked)` on a direct `Factory.Acquire` error is false. Releasing and loss notice are covered by two optional interfaces in the root (`lock.ContextReleaser`, `lock.LossNotifier`) and the helpers `lock.ReleaseContext`, `lock.Lost`, `lock.LostErr`; the release rule (documented on `lock.ReleaseTimeout`) means no release depends on a context that may have ended.
 
 ### 4. The interface module's tag scheme is unusual
 
@@ -56,13 +56,9 @@ see stale `.lock` files and think something's wrong. They aren't,
 but the noise is real. Mitigation: schedule `Sweep` periodically
 (see [`snippets.md` §9](./snippets.md#9-periodic-stale-marker-sweep-filelock)).
 
-### NFS / shared filesystems have known races
+### Needs a local filesystem; NFS / shared filesystems are not supported
 
-`O_CREATE|O_EXCL` is atomic on local filesystems but historically
-non-atomic on NFSv2/v3 with certain server configurations. NFSv4
-fixed this for most cases, but corner cases remain. We don't
-recommend filelock on shared filesystems — use a distributed
-backend instead. See [`design/races.md`](./design/races.md).
+filelock's guarantees (one stale takeover winner, Release deleting only its own marker, unique fencing tokens) rest on three things: an atomic exclusive create (`link(2)`, or `O_CREATE|O_EXCL` where hard links are missing), an atomic `rename(2)`, and advisory locks (`flock(2)` / `LockFileEx`, used for the short-lived `.guard` files) that every participant sees. Local filesystems give all three. Network filesystems do not reliably: `flock` on NFS is local-only on macOS and the BSDs and on old Linux kernels (newer Linux clients emulate it with byte-range locks, which then depend on the server's lock manager), SMB has its own semantics, and `O_EXCL` was not atomic on NFSv2/v3. On such a filesystem two hosts can both take over one stale marker or both bump the fence to the same value. Use a distributed backend instead. See [`design/races.md`](./design/races.md).
 
 ### PID-reuse detection only works on Linux (currently)
 
@@ -82,9 +78,17 @@ Beginners read it as "max runtime for this job." It's not — it's
 take over." If you set it shorter than your job's healthy
 runtime under `StaleStrategyTimeOnly`, you get parallel execution. See the foot-gun walkthrough in [`design/crash-recovery.md`](./design/crash-recovery.md#foot-gun-withstaleafter-is-not-a-runtime-cap).
 
-### Release does not check who owns the marker
+### A too-short stale window still lets a live holder be taken over
 
-`Holder.Release` deletes the marker file without reading it. If a wrongly sized stale window let another process take the marker over while you were still running, your `Release` deletes *its* marker, and a third process can then acquire while it still runs. Two processes that decide at the same moment that a marker is stale can also both take it over (each renames its own marker into place). Size `WithStaleAfter` well above the longest healthy run, or prefer the PID strategies on one host.
+`Release` deletes only its own marker (it checks the marker's owner id under the guard) and returns `ErrLockLost` when the marker was taken over, so a taken-over holder no longer frees the lock for a third caller. But nothing tells the taken-over holder while it runs: if `WithStaleAfter` is shorter than a healthy run under `StaleStrategyTimeOnly` (or the PID probe is inconclusive), two holders run at once until the first one reaches `Release`. This is inherent to a time-based takeover, not a bug: size the window well above the longest healthy run, prefer the PID strategies on one host, and fence writes with `Token()`.
+
+### Guard files stay on disk, and every process must run the same version
+
+Next to each marker filelock keeps an empty `<marker>.guard` file, and next to each fence sidecar a `<name>.fence.guard`. They hold the kernel lock that serialises takeover, Release, Sweep and fence bumps; deleting one while the name is in use breaks that (one process would lock the old, unlinked file while another locks a new one). Sweep never removes them. Processes running filelock v0.1.1 or older do not take the guard, so during a rolling upgrade a mix of old and new processes on one directory has the old races.
+
+### The fence counter is not fsynced
+
+`<name>.fence` is replaced by temp file + rename on every Acquire but not fsynced, to keep Acquire cheap. Tokens survive process crashes; after a host power loss the counter can be older than the last token handed out, and a downstream that stored a higher token rejects the next ones until the counter passes it. Every holder of that host died with it, so this never produces two live holders with one token.
 
 ### Semaphore mode requires the `n` to agree across callers
 
@@ -93,13 +97,6 @@ runs the same name with `WithMaxConcurrent(2)`, B only probes
 slots 0–1 and may miss A's slot 2 — both think there's a free
 slot when really 4 are running. We don't persist `n` in
 metadata; deploy callers together with matching `WithMaxConcurrent`.
-
-### Fencing tokens are best-effort in semaphore mode
-
-Multiple slots concurrently incrementing the per-name fence file
-can race; two holders may get the same token. Singleton mode
-(`n=1`) is strictly monotonic. Document this caveat for any
-downstream consumer that depends on strict monotonicity.
 
 ## flock
 
@@ -114,9 +111,9 @@ coordination. Use a distributed backend.
 
 `Release` closes the descriptor and keeps the empty `<name>.lock` file (plus `<name>.<slot>.lock` per semaphore slot and a `<name>.fence` sidecar). Deleting the file would break mutual exclusion: one process could lock the old, unlinked file while another creates and locks a new one at the same path. flock v0.1.1 and earlier deleted it in `Release` and could let two holders in at once under contention. Do not delete lock files of names that are in use.
 
-### Fencing tokens are best-effort in semaphore mode
+### The fence counter is local and not fsynced
 
-As in filelock, slot holders bump one per-name sidecar counter without a lock between them, so two of them can get the same token. In singleton mode the bump happens while the lock is held and tokens strictly rise. The counter lives on the local filesystem only.
+Tokens come from `<name>.fence`, bumped under an exclusive lock on `<name>.fence.guard`, so they are unique and strictly rising in singleton and semaphore mode alike. The counter is on the local filesystem only (no cross-host meaning) and is not fsynced: after a host power loss it can be older than the last token handed out. The `.guard` file stays on disk; do not delete it while the name is in use.
 
 ### Locks belong to the open file, on every platform
 
@@ -144,9 +141,13 @@ For workloads where this matters, use `etcdlock` instead. For
 cron-singleton and queue dedup workloads (where occasional double
 runs are acceptable, idempotent, or rare), `redislock` is fine.
 
-### The fence counter can reset
+### Tokens after a lost counter rely on the server clock
 
-Tokens come from `INCR <prefix>:<name>:fence`, a key with no TTL. If Redis loses it (failover before replication, eviction under `maxmemory`, a flush), the next token is 1 again and a downstream "reject token < highest" check refuses the new holder's writes until the counter catches up (or accepts stale ones if the consumer also lost its state). If the `INCR` fails, `Token()` is 0.
+Each token is `max(counter + 1, server time in microseconds)`, computed by one Lua script on `<prefix>:<name>:fence` (a key with no TTL). If Redis loses the counter (failover before replication, eviction under `maxmemory`, a flush), the next token comes from the clock and is still above every earlier one, under two conditions the library cannot enforce: the server clock (the new primary's, after a failover) has not gone back past the last token's issue time, and a name was not acquired more than a million times per second for long enough to push the counter ahead of the clock. A failover to a replica whose clock is behind by δ can hand out tokens lower than those of the last δ. Keep the Redis hosts on NTP; use `etcdlock` or `pgleaselock` when the fence must be exact.
+
+### A lost lock is noticed only by Extend or Release
+
+redislock does not watch its key. `Holder.Lost()` closes when an `Extend` finds the key expired or holding another value; a holder that never calls `Extend` learns of the loss only from `Release` (`ErrLockLost`). Watching would mean polling the key or keyspace notifications (which need server configuration and are not delivered reliably), so it is left to the caller: call `Extend` periodically if you want the signal.
 
 ### Lua-guarded Release still has a tiny window
 
@@ -177,8 +178,7 @@ Tune `pgxpool.Config.MaxConns` accordingly.
 ### Postgres connection drops release the lock
 
 This is a feature (crash safety), but it's also a footgun: a
-network hiccup that triggers a pool reconnect quietly drops the
-lock. Your code keeps running, thinking it holds the lock, until the next `Holder.Release` runs and returns an error. If you depend on the lock for correctness during the
+network hiccup that kills the connection drops the lock. The Holder notices at its next health-check ping (`WithHealthCheck`, default every 10s; a silently dropped TCP connection is noticed only when the ping times out) and closes `Holder.Lost()`; until then, and between the loss and your code reacting to `Lost`, your code may still run without the lock. If you depend on the lock for correctness during the
 work, check a fence where you write: `pgleaselock` stores one per
 name and checks it inside your transaction (`VerifyTx`), or use
 mod_revision-style protection from the consumer end.
@@ -279,9 +279,9 @@ including writes from a partitioned-and-recovered holder.
 
 `concurrency.Mutex` queues waiters in FIFO order only under the blocking `Lock(ctx)`. etcdlock uses `TryLock`, which gives up at once (and removes its key) when someone else holds the lock, so there is no queue and no fairness between callers.
 
-### The Holder is not told when its lease is lost
+### Loss notice comes late by up to one keepalive
 
-The session keeps the lease alive until `Release`, even after the context passed to `Acquire` has ended. If the keepalive stops for good (partition longer than the TTL, lease revoked), etcd deletes the key and the Holder keeps no signal of it. Use the fencing token where you write.
+`Holder.Lost()` closes when the session ends (lease expired after a keepalive failure longer than the TTL, revoked, client closed). The client learns of a revoked lease at its next keepalive response (every TTL/3), and during a partition when its own lease deadline passes, which can be a little after etcd expired the lease by its own clock. In that window another caller may already hold the lock. Use the fencing token where you write.
 
 ### Lock keys persist on TTL-style cleanup
 
@@ -330,7 +330,7 @@ consumers that rely on monotonicity across long sessions.
 ### gocron's Locker interface is leaky
 
 gocron's `Locker.Lock` / `Lock.Unlock` shape doesn't match
-`lock.Locker` exactly — gocron threads ctx through Unlock too. We adapt by ignoring Unlock's ctx (`lock.Holder.Release` takes none). For local backends (filelock, flock, memlock) this is fine. For distributed backends (redislock, pglock, pgleaselock, etcdlock) the release call does network I/O with the context the backend's `AsLocker` adapter captured at Acquire, i.e. the ctx gocron passed to `Lock`; if that context has ended by the time the job finishes, the release can fail (see "The `lock.Locker` interface is a lowest-common-denominator" above). If you need cleanup with your own deadline, hold the concrete `*<backend>.Factory` and call `WithLock` directly.
+`lock.Locker` exactly — gocron threads ctx through Unlock too. `Unlock(ctx)` passes that ctx to the holder's `ReleaseContext` when it has one (the network backends' `AsLocker` adapters) and calls `Release()` otherwise (filelock, flock, memlock). Under the release rule an ended ctx (a scheduler shutting down) still frees the lock on a short detached context. What gocron's own interfaces cannot carry are the backend options (TTL, fencing tokens, `Lost()`); for those hold the concrete `*<backend>.Factory` and call `WithLock` directly.
 
 ### gocron's "lock per job by name" pattern locks named jobs only
 

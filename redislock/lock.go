@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -84,7 +85,10 @@ func fenceKey(prefix, name string) string {
 //     `redis-cli GET <key>` see the originating trace.
 //  3. SET key value NX EX <ttl> — atomic acquire-or-fail. In
 //     semaphore mode iterate slots 0..n-1.
-//  4. INCR fenceKey for the monotonic token (per-name).
+//  4. Run fenceScript on fenceKey for the token (per-name): one more
+//     than the counter, or the server clock in microseconds if larger,
+//     so tokens keep rising even if the counter key is lost. If that
+//     fails, release the key and return the error.
 //  5. Return a Holder.
 func acquire(ctx context.Context, rdb redis.Scripter, name string, cfg config) (h *Holder, err error) {
 	start := time.Now()
@@ -158,18 +162,50 @@ func acquireSlot(ctx context.Context, cmdable redis.Cmdable, name string, cfg co
 		return nil, ErrLocked
 	}
 
-	// Fence token via INCR on a sibling key (per-name; shared
-	// across all slots of the same name). If INCR fails (network
-	// blip) we still return a valid Holder — Token() will be 0.
-	tok, _ := cmdable.Incr(ctx, fenceKey(cfg.keyPrefix, name)).Result()
+	// Fence token from the per-name counter (shared across all slots
+	// of the same name). If it cannot be had, give the lock back: a
+	// Holder never has token 0.
+	tok, err := nextToken(ctx, cmdable.(redis.Scripter), fenceKey(cfg.keyPrefix, name))
+	if err != nil {
+		_ = runRelease(ctx, func(rctx context.Context) error {
+			return releaseScript.Run(rctx, cmdable.(redis.Scripter), []string{key}, value).Err()
+		})
+		return nil, err
+	}
 
 	return &Holder{
 		rdb:   cmdable.(redis.Scripter),
 		key:   key,
 		value: value,
-		token: uint64(tok), //nolint:gosec // INCR returns non-negative
+		token: tok,
 		ttl:   cfg.ttl,
+		lost:  make(chan struct{}),
 	}, nil
+}
+
+// nextToken runs fenceScript and parses its reply (a decimal string
+// or an integer).
+func nextToken(ctx context.Context, rdb redis.Scripter, key string) (uint64, error) {
+	res, err := fenceScript.Run(ctx, rdb, []string{key}).Result()
+	if err != nil {
+		return 0, fmt.Errorf("redislock: fence %s: %w", key, err)
+	}
+	var tok uint64
+	switch v := res.(type) {
+	case int64:
+		if v > 0 {
+			tok = uint64(v)
+		}
+	case string:
+		tok, err = strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("redislock: fence %s: reply %q: %w", key, v, err)
+		}
+	}
+	if tok == 0 {
+		return 0, fmt.Errorf("redislock: fence %s: unexpected reply %v", key, res)
+	}
+	return tok, nil
 }
 
 // HolderIdentifier returns just the random part of a holder's value

@@ -62,8 +62,8 @@ advisory lock. Every successful Acquire:
 1. **Pulls a dedicated connection out of the pool** (`pool.Acquire(ctx)`).
 2. Runs `SELECT pg_try_advisory_lock($1)` on that connection.
 3. **Holds the connection** for the lifetime of the lock.
-4. On Release, runs `pg_advisory_unlock($1)` and returns the
-   connection to the pool.
+4. While held, pings that connection every `WithHealthCheck` interval (default 10s) so `Holder.Lost()` closes if the session dies.
+5. On Release, runs `pg_advisory_unlock($1)` and returns the connection to the pool.
 
 The lock is recorded against the **session** (i.e. the
 connection). When the connection drops — clean Release, process
@@ -89,11 +89,13 @@ Postgres advisory locks are reentrant within one session, but every Acquire take
 
 ### Fencing token
 
-`Token()` is `txid_current()` read on the holder's session right after the lock is taken: it rises across the whole instance, so a later acquire gets a larger token, but it is stored nowhere, so no other transaction can check it. 0 means that query failed.
+`Token()` is `txid_current()` read on the holder's session right after the lock is taken: it rises across the whole instance, so a later acquire gets a larger token, but it is stored nowhere, so no other transaction can check it. It is never 0: if the query fails, Acquire unlocks and returns the error.
 
 ### Releasing and lost sessions
 
-`ReleaseContext(ctx)` runs `pg_advisory_unlock` with ctx. If that fails (for example ctx is already cancelled, as with `WithLock` after the work hit its deadline), the connection is closed rather than returned to the pool: closing ends the session and drops the lock. The error is still returned. If the session dies while you hold the lock, Postgres drops it and the Holder is not told.
+`Release()` runs `pg_advisory_unlock` on its own background context bounded by 5s (`lock.ReleaseTimeout`). `ReleaseContext(ctx)` runs it on a context detached from ctx and bounded the same way, so an ended ctx (as with `WithLock` after the work hit its deadline) still unlocks; ctx only bounds how long the caller waits. If the statement still fails, the connection is closed rather than returned to the pool: closing ends the session and drops the lock. The error is still returned.
+
+If the session dies while you hold the lock (connection closed, server restart, `pg_terminate_backend`, a ping that fails or times out), Postgres drops the lock and the Holder notices at its next health-check ping: `Holder.Lost()` closes and `Holder.Err()` wraps `pglock.ErrLockLost`. `Release` then returns `ErrLockLost`, as it does when `pg_advisory_unlock` reports the lock was not held. A ping detects a silently dropped TCP connection only when it times out (the interval, at most 5s). `WithHealthCheck(0)` turns the check off.
 
 ## API reference
 
@@ -113,8 +115,9 @@ err := locks.WithLock(ctx, "name", func(ctx context.Context) error {
 })
 
 // Holder methods
-holder.Release()                // Idempotent
-holder.ReleaseContext(ctx)      // With explicit ctx
+holder.Release()                // Idempotent; own 5s-bounded context
+holder.ReleaseContext(ctx)      // ctx bounds the wait; an ended ctx still unlocks
+<-holder.Lost()                 // closed if the session dies while held; holder.Err() says why
 holder.Key() int64              // Postgres key held (the slot's key in semaphore mode)
 holder.Token() uint64           // txid_current() at Acquire; not stored
 
@@ -128,6 +131,7 @@ var l lock.Locker = locks.AsLocker()
 |---|---|---|
 | `WithKeyOffset(off int64)` | 0 | Add an offset to every name's hashed key. Use to namespace pglock from other `pg_advisory_lock` users in the same database. |
 | `WithMaxConcurrent(n int)` | 1 | Semaphore mode: up to `n` holders, keys `k+0 … k+n-1`. |
+| `WithHealthCheck(d time.Duration)` | 10s | How often a Holder pings its session so `Lost()` closes when it dies; `0` turns it off. One round trip per interval on the held connection. |
 | `WithLogger`, `WithMetrics`, `WithSpanStarter`, `WithTraceIDExtractor` | off | Observability hooks. A trace ID sets the session's `application_name` to `lock:<name>\|trace:<id>` while the lock is held. |
 
 No TTL (sessions handle expiry), no key prefix string (integer keyspace; use offset).
@@ -252,9 +256,7 @@ See [`docs/flaws.md` §pglock](../flaws.md#pglock) for the full
 list. Highlights:
 
 - **One connection per held lock** — pool sizing matters (and a full pool makes Acquire wait for a connection until ctx ends).
-- **Postgres connection drops release the lock** silently — your
-  code may keep running thinking it holds the lock. Mitigation:
-  [`pgleaselock`](./pgleaselock.md), whose fence your transaction checks.
+- **Postgres connection drops release the lock** — the Holder notices at its next health check (`Lost()` closes), but until then your code may keep running thinking it holds the lock. Mitigation for writes: [`pgleaselock`](./pgleaselock.md), whose fence your transaction checks.
 - **String → int64 hash collision** — possible but vanishingly
   rare (3e-8 at 1M names).
 - **Fencing token not stored**: `Token()` is `txid_current()` at

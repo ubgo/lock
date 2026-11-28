@@ -60,3 +60,11 @@ import "errors"
 // ErrLocked is returned when the lock is held by another session.
 // Callers typically check this with [errors.Is] and skip their work.
 var ErrLocked = errors.New("pglock: already locked")
+
+// ErrLockLost reports that the session holding the lock is gone (its
+// connection closed or failed a health check) or no longer holds the
+// lock (pg_advisory_unlock returned false). Postgres drops a session's
+// advisory locks when the session ends, so another caller may hold the
+// lock now. [Holder.Err] and [Holder.Release] return it (wrapped with
+// the cause).
+var ErrLockLost = errors.New("pglock: lock lost (session ended)")

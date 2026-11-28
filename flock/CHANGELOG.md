@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Fencing tokens are unique and strictly rising in semaphore mode too: the read-increment-write of `<name>.fence` now runs under an exclusive advisory lock on `<name>.fence.guard`. Before, slot holders acquiring at the same moment could get the same token.
+- A Holder never has token 0, and a damaged counter is never reset: if the fence sidecar cannot be read, parsed or written, `Acquire` drops the lock and returns the error. Before, a corrupt sidecar restarted tokens at 1 and an unwritable one gave token 0.
+
+### Changed
+
+- A `<name>.fence.guard` file stays next to each fence sidecar; do not delete it while the name is in use.
+
 ## [v0.1.2] - 2026-11-28
 
 ### Fixed

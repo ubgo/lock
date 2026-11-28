@@ -56,3 +56,10 @@ import "errors"
 
 // ErrLocked is returned when the lock is held by another holder.
 var ErrLocked = errors.New("etcdlock: already locked")
+
+// ErrLockLost reports that the Holder's etcd session ended while the
+// lock was held: its lease expired (keepalive failed for longer than
+// the TTL, as in a partition), was revoked, or the client was closed.
+// etcd deletes the lock key with the lease, so another caller may hold
+// the lock now. [Holder.Err] and [Holder.Release] return it (wrapped).
+var ErrLockLost = errors.New("etcdlock: lock lost (session ended)")

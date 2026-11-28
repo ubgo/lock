@@ -114,7 +114,7 @@ There is no TTL and no stale window: the kernel handles crash recovery.
 
 ### Fencing tokens
 
-`Holder.Token()` reads, increments and rewrites the per-name sidecar `<dir>/<name>.fence` after the lock is taken. In singleton mode the increment happens while the lock is held, so tokens strictly rise. In semaphore mode several slot holders can bump the same counter at once and two of them can get the same token. A token of 0 means the sidecar could not be written. The token is local to the host's filesystem.
+`Holder.Token()` comes from the per-name sidecar `<dir>/<name>.fence`, read, incremented and rewritten after the lock is taken while holding an exclusive advisory lock on `<dir>/<name>.fence.guard`. So every Acquire of a name gets a token strictly greater than all earlier ones and no two holders share one, in semaphore mode too. A token is never 0: if the sidecar cannot be read, parsed or written, Acquire drops the lock and returns the error (a corrupt sidecar is reported, not reset to 1). The counter is not fsynced, so after a host power loss it can be older than the last token handed out. The token is local to the host's filesystem; the `.fence.guard` file stays on disk like the lock files.
 
 ## Use cases
 
@@ -194,7 +194,7 @@ network filesystems. Use `redislock`, `pglock`, or `etcdlock`.
 
 | Concern | flock | filelock |
 |---|---|---|
-| Mechanism | `flock(2)` / `LockFileEx` (kernel) | `O_EXCL` marker (userspace) |
+| Mechanism | `flock(2)` / `LockFileEx` (kernel) | Exclusively created marker file (userspace) |
 | Crash recovery | Kernel — instant | PID probe + Sweep |
 | Stale-marker risk | None | Visible until reclaimed |
 | Operator visibility | empty file | Rich PID/host/strategy/etc. |
@@ -211,7 +211,7 @@ list. Highlights:
 
 - **NFS support is platform-dependent** — don't trust it.
 - **Lock files are kept** after Release (deleting them would break mutual exclusion).
-- **Fencing tokens may repeat in semaphore mode**, and are local to the host.
+- **Fencing tokens are local to the host** and not fsynced (a power loss can set the counter back).
 - **No metadata** — use filelock if you need to see who holds a lock.
 
 ## Migration

@@ -2,7 +2,6 @@ package filelock
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,19 +39,12 @@ import (
 //
 // # Race semantics
 //
-// Sweep reads each marker, applies the staleness check, and re-reads
-// before removing — only deleting when the second read returns the
-// same identity as the first. This catches the obvious race where
-// another caller's takeover renames a fresh marker into place between
-// our check and our remove. Without kernel advisory locking (what
-// the ubgo/lock/flock sister module uses) Sweep cannot be perfectly
-// race-free; the failure modes are bounded and recoverable
-// (docs/design/races.md):
-//
-//   - Sweep removes a fresh marker → next Acquire creates a new one,
-//     no correctness loss.
-//   - Sweep skips a stale marker → next Sweep gets it. Eventually
-//     consistent.
+// Sweep reads, judges and removes each marker under the marker's
+// guard (the same advisory kernel lock that stale takeover and
+// Release take), so the marker it removes is exactly the one it found
+// stale: a takeover cannot rename a fresh marker into place between
+// the check and the remove (docs/design/races.md). Guard files
+// (`*.guard`) and the fence sidecars are never removed.
 //
 // Sweep uses the factory's default config to evaluate staleness; per
 // call-site overrides (different stale windows per lock name) are not
@@ -85,44 +77,32 @@ func (f *Factory) Sweep(ctx context.Context) (int, error) {
 			continue
 		}
 		path := filepath.Join(cfg.dir, name)
-		if reclaimOne(path, cfg) {
+		if reclaimOne(ctx, path, cfg) {
 			reclaimed++
 		}
 	}
 	return reclaimed, nil
 }
 
-// reclaimOne reads, checks, re-reads and (if still stale) removes a
-// single marker. Returns true iff the marker was successfully removed.
-func reclaimOne(path string, cfg config) bool {
-	first, err := readMarker(path)
-	if err != nil {
-		// Vanished or unreadable — leave it (unreadable markers are an
-		// operator concern; we don't want Sweep to mask corruption by
-		// silently deleting them).
-		return false
-	}
-	if !isStale(first, cfg) {
-		return false
-	}
-
-	// Re-read: if the marker has been replaced by a fresh acquire
-	// (different acquired time or PID), don't remove.
-	second, err := readMarker(path)
-	if err != nil {
-		return false
-	}
-	if !second.acquired.Equal(first.acquired) || second.pid != first.pid {
-		return false
-	}
-
-	if err := os.Remove(path); err != nil {
-		// Already gone (raced with another sweeper or an Acquire
-		// takeover) is fine; report nothing reclaimed by us.
-		if errors.Is(err, os.ErrNotExist) {
-			return false
+// reclaimOne reads, checks and (if stale) removes a single marker
+// under its guard. Returns true iff the marker was removed.
+func reclaimOne(ctx context.Context, path string, cfg config) bool {
+	removed := false
+	_ = withGuard(ctx, path, func() error {
+		m, err := readMarker(path)
+		if err != nil {
+			// Vanished or unreadable — leave it (unreadable markers are
+			// an operator concern; we don't want Sweep to mask
+			// corruption by silently deleting them).
+			return nil
 		}
-		return false
-	}
-	return true
+		if !isStale(m, cfg) {
+			return nil
+		}
+		if err := os.Remove(path); err == nil {
+			removed = true
+		}
+		return nil
+	})
+	return removed
 }

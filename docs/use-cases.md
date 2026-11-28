@@ -685,7 +685,7 @@ You only need bare `Acquire`/`Release` when:
 
 Acquire respects `ctx.Done()`. For interactive paths (HTTP handlers), use the request's ctx so canceling the request also abandons the acquire. For batch jobs, use a parent ctx with a deadline that exceeds the longest healthy run time.
 
-The network backends also run their release with a context (`ReleaseContext(ctx)`, `WithLock`'s ctx, the ctx the `AsLocker` adapter captured at Acquire). If that ctx has already ended, redislock and pgleaselock cannot release and the lock stays until its TTL; pglock closes the connection to drop it. Release with a fresh context when the work's context may have ended.
+Release never depends on a context that may have ended. `Release()` runs on its own background context bounded by `lock.ReleaseTimeout` (5s). `ReleaseContext(ctx)` on the network backends (and `WithLock`, which uses it) runs the release on a context detached from ctx and bounded the same way: an ended ctx still frees the lock, and ctx only limits how long the caller waits (if it ends mid-release, the call returns `ctx.Err()` and the release finishes in the background). The `AsLocker` adapters follow the same rule; use `lock.ReleaseContext(ctx, h)` to pass a context through the interface.
 
 ### Always test against `memlock`
 

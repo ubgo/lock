@@ -80,7 +80,7 @@ no extra service to run).
 
 > The library starts a goroutine that auto-extends your lease.
 
-By default no backend starts a renewal goroutine for you. Two exceptions, both explicit: `pgleaselock`'s opt-in `WithRenewInterval` (it stops on Release and reports a lost lease on `Holder.Lost()`), and `etcdlock`, whose etcd session keeps its lease alive by design until Release. Reasons for the default:
+By default no backend starts a renewal goroutine for you. Two exceptions, both explicit: `pgleaselock`'s opt-in `WithRenewInterval` (it stops on Release and reports a lost lease on `Holder.Lost()`), and `etcdlock`, whose etcd session keeps its lease alive by design until Release (and closes `Holder.Lost()` if the session ends). `pglock` runs a small health-check goroutine per Holder (`WithHealthCheck`, default 10s, 0 turns it off); it renews nothing, it only pings the held session so `Holder.Lost()` closes when the session is gone. Reasons for the default:
 
 1. Lifecycle questions: when does the goroutine stop? Tied to
    ctx? To the holder? To the process?

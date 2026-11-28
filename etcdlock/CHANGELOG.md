@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- A release no longer depends on a context that may have ended. `Release()` runs on its own background context bounded by 5s; `ReleaseContext(ctx)` runs the unlock and the lease revoke on a context detached from ctx and bounded by 5s, returns the real result when ctx was already done, and stops waiting (the release finishes in the background) if ctx ends mid-release. The `AsLocker` adapter's `Release()` no longer uses the context passed to `Acquire`. Before, the unlock failed and Release returned an error (the session close still revoked the lease). The lease is now revoked with the bounded context instead of `Session.Close`'s TTL-long one.
+
+### Added
+
+- `Holder.Lost()` / `Holder.Err()` and `ErrLockLost`: closed when the session ends while the lock is held (lease expired after a keepalive failure longer than the TTL, revoked, client closed). Before, the Holder had no signal. `Release` then returns an error wrapping `ErrLockLost`. Satisfies `github.com/ubgo/lock.LossNotifier`; the `AsLocker` adapter forwards `Lost`, `Err` and `ReleaseContext`.
+- `Holder.LeaseID()`.
+- A live test that the lock outlives the Acquire context past the lease TTL (the v0.1.2 keepalive fix), run against etcd 3.5.16.
+
 ## [v0.1.2] - 2026-11-28
 
 ### Fixed

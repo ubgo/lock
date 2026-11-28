@@ -101,6 +101,27 @@ func paymentReconcile(ctx context.Context, pool *pgxpool.Pool) error {
 Postgres releases the advisory lock when the connection drops —
 crash safety with no TTL to size.
 
+If the connection drops while the job runs, the Holder notices at its next health-check ping (`pglock.WithHealthCheck`, default 10s) and closes `holder.Lost()`. With bare `Acquire`, stop the job when that happens:
+
+```go
+holder, err := locks.Acquire(ctx, "payment-reconcile")
+if err != nil {
+    return err
+}
+defer holder.Release()
+
+ctx, cancel := context.WithCancel(ctx)
+defer cancel()
+go func() {
+    select {
+    case <-holder.Lost():
+        cancel() // the session is gone; another replica may hold the lock
+    case <-ctx.Done():
+    }
+}()
+return reconcile(ctx)
+```
+
 ## 4. Cron singleton with kernel-fenced flock (single host)
 
 ```go
@@ -205,6 +226,19 @@ func (s *Service) DailyExport(ctx context.Context) error {
     return s.runExport(ctx)
 }
 ```
+
+To stop the work when a network backend learns its lock is gone (pglock, etcdlock, pgleaselock, redislock), select on `lock.Lost(h)`; it returns nil (never ready) for backends that cannot report a loss, so the same code works for all:
+
+```go
+select {
+case <-lock.Lost(h):
+    return lock.LostErr(h)
+case err := <-done:
+    return err
+}
+```
+
+`h.Release()` runs on its own context bounded by `lock.ReleaseTimeout` (5s), so it frees the lock even if `ctx` has ended. To bound the wait with your own context, use `lock.ReleaseContext(ctx, h)`.
 
 Wire any backend at startup:
 

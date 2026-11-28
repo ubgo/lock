@@ -68,7 +68,7 @@ Built on top of `go.etcd.io/etcd/client/v3/concurrency`:
 
 Acquire is not reentrant: a second Acquire of a held name, from the same process too, gets a new session and returns `ErrLocked`. `TryLock` does not queue, so there is no fairness between callers.
 
-The session's lease is **auto-keep-alived** by the etcd client until `Release` (even after the Acquire ctx has ended). Healthy holders that can reach etcd never lose the lock; the Holder is not told if the keepalive stops for good.
+The session's lease is **auto-keep-alived** by the etcd client until `Release` (even after the Acquire ctx has ended). Healthy holders that can reach etcd never lose the lock. If the keepalive stops for good (lease expired or revoked, client closed), the session's `Done()` fires and the Holder closes `Holder.Lost()`, with `Holder.Err()` wrapping `etcdlock.ErrLockLost`; a revoke or expiry is noticed at the next keepalive response (about every TTL/3). `Release` does not close `Lost()`; after a loss it returns `ErrLockLost`.
 If the holder process crashes (or partitions away from etcd
 long enough), the lease expires after the TTL and etcd deletes
 the key automatically — the next Acquire wins.
@@ -77,8 +77,7 @@ the key automatically — the next Acquire wins.
 
 The token is the global revision number of the write that created your lock key (the header revision of the TryLock response). **Monotonic across the entire
 etcd cluster** — not just per-name. This is a stronger fencing
-guarantee than per-name INCR (Redis) or per-marker counter
-(filelock).
+guarantee than a per-name counter (Redis, filelock, flock).
 
 Use case: if you have multiple lock names whose downstream
 writes need to be totally ordered, etcdlock's revision gives you that ordering for free.
@@ -101,8 +100,10 @@ err := locks.WithLock(ctx, "name", func(ctx context.Context) error {
 })
 
 // Holder methods
-holder.Release()                // Unlock + close session
-holder.ReleaseContext(ctx)      // With explicit ctx
+holder.Release()                // Unlock + revoke the lease, on its own 5s-bounded context
+holder.ReleaseContext(ctx)      // ctx bounds the wait; an ended ctx still frees the lock
+<-holder.Lost()                 // closed if the session ends while held; holder.Err() says why
+id := holder.LeaseID()          // the lease the lock key is attached to
 token := holder.Token()         // etcd revision at acquire (uint64, globally monotonic)
 key := holder.Key()             // Underlying etcd key
 
@@ -145,7 +146,7 @@ defer holder2.Release()
 fence2 := holder2.Token() // > 4172, even though it's a different lock name
 ```
 
-This is **not possible** with redislock (per-name INCR) or
+This is **not possible** with redislock (per-name counter) or
 filelock (per-name sidecar). Use etcdlock when you need a
 total ordering across multiple resources.
 
@@ -232,8 +233,7 @@ full list. Highlights:
 - **Heavy dependency footprint** — 50+ transitive deps.
 - **TTL trade-off still applies** despite auto-keepalive (network
   partitions can outlast TTL).
-- **Network partitions can cause `ErrLockLost`-like situations** —
-  defense is fencing tokens (which etcdlock has built-in).
+- **Network partitions can outlast the TTL** — `Holder.Lost()` closes once the client gives up on the lease (about one TTL after the last keepalive); until then the holder may still write, so fence with the token.
 - **Lock keys go away on TTL cleanup but the revision keeps growing globally** — fencing remains correct across crashes.
 - **No fairness**: `TryLock` does not queue.
 - **Etcd cluster operations matter** — running etcd well is its

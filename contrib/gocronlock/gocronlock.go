@@ -77,11 +77,21 @@ type holderAdapter struct {
 	h lock.Holder
 }
 
-// Unlock satisfies gocron.Lock. The ctx is ignored: lock.Holder.Release
-// takes none. The local backends (filelock, flock, memlock) need none;
-// the AsLocker adapters of the network backends (redislock, pglock,
-// pgleaselock, etcdlock) run their release with the context that was
-// passed to Lock.
-func (h holderAdapter) Unlock(_ context.Context) error {
+// contextReleaser is github.com/ubgo/lock.ContextReleaser, spelled out
+// so this module builds against root tags that predate it.
+type contextReleaser interface {
+	ReleaseContext(ctx context.Context) error
+}
+
+// Unlock satisfies gocron.Lock. When the holder can release with a
+// context (the network backends' AsLocker adapters), ctx is passed on
+// under the library-wide release rule: it bounds how long Unlock waits,
+// and a ctx that has already ended (a scheduler shutting down) still
+// frees the lock on a short detached context. Other holders (filelock,
+// flock, memlock) release with Release(), which needs no context.
+func (h holderAdapter) Unlock(ctx context.Context) error {
+	if cr, ok := h.h.(contextReleaser); ok {
+		return cr.ReleaseContext(ctx)
+	}
 	return h.h.Release()
 }

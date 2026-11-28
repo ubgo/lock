@@ -2,6 +2,7 @@ package filelock_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -101,21 +102,29 @@ func TestTokenSharedAcrossSemaphoreSlots(t *testing.T) {
 	}
 }
 
-func TestTokenZeroOnCorruptFence(t *testing.T) {
+// A corrupt sidecar used to read as 0 and restart tokens at 1, handing
+// out tokens a downstream consumer had already seen. Now Acquire fails,
+// leaves no marker behind, and the sidecar is untouched.
+func TestCorruptFenceFailsAcquire(t *testing.T) {
 	dir := t.TempDir()
-	// Pre-seed a corrupt fence file.
-	if err := os.WriteFile(filepath.Join(dir, "corrupt.fence"), []byte("not-a-number\n"), 0o644); err != nil {
+	fence := filepath.Join(dir, "corrupt.fence")
+	if err := os.WriteFile(fence, []byte("not-a-number\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	l := filelock.New("corrupt", filelock.WithDir(dir))
 	h, err := l.Acquire(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	if err == nil {
+		_ = h.Release()
+		t.Fatalf("Acquire with corrupt fence succeeded with token %d", h.Token())
 	}
-	defer func() { _ = h.Release() }()
-	// Corrupt fence reads as 0 → bump returns 1.
-	if got := h.Token(); got != 1 {
-		t.Fatalf("token after corrupt fence = %d, want 1", got)
+	if errors.Is(err, filelock.ErrLocked) {
+		t.Fatalf("Acquire = %v, want a fence error", err)
+	}
+	if _, err := os.Stat(l.Path()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("marker left behind after failed fence: %v", err)
+	}
+	if data, _ := os.ReadFile(fence); string(data) != "not-a-number\n" {
+		t.Fatalf("fence rewritten to %q", data)
 	}
 }
 

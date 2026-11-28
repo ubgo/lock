@@ -1,18 +1,48 @@
 package pglock
 
+import "time"
+
+// defaultHealthCheck is how often a Holder pings its session by
+// default.
+const defaultHealthCheck = 10 * time.Second
+
+// WithHealthCheck sets how often a Holder pings the connection that
+// holds its lock, so that [Holder.Lost] closes when the session is
+// gone: the connection was closed (pool closed, server restarted,
+// pg_terminate_backend) or a ping failed or timed out (a ping is
+// bounded by the interval, at most 5s; a timed-out query closes a pgx
+// connection, which ends the session and drops the lock). Default 10s;
+// d <= 0 turns the check off, and then Lost closes only if Release
+// finds the lock gone.
+//
+// The ping detects a dead session only as fast as the network does:
+// on a silently dropped TCP connection that is the ping's timeout. Use
+// a short interval for faster notice; each check is one round trip on
+// the held connection.
+func WithHealthCheck(d time.Duration) Option {
+	return func(c *config) {
+		if d < 0 {
+			d = 0
+		}
+		c.healthCheck = d
+	}
+}
+
 // Option configures a [Lock], a [Factory], or a single Acquire / WithLock
 // call.
 type Option func(*config)
 
 type config struct {
-	keyOffset     int64 // added to the hash of the lock name
-	maxConcurrent int   // 1 == singleton (default), n>1 == semaphore
+	keyOffset     int64         // added to the hash of the lock name
+	maxConcurrent int           // 1 == singleton (default), n>1 == semaphore
+	healthCheck   time.Duration // interval of the held session's ping; 0 = off
 	observe       observeOptions
 }
 
 func defaultConfig() config {
 	return config{
 		maxConcurrent: 1,
+		healthCheck:   defaultHealthCheck,
 	}
 }
 

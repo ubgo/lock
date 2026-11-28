@@ -32,7 +32,7 @@ func (a factoryAdapter) Acquire(ctx context.Context, name string) (lock.Holder, 
 		}
 		return nil, err
 	}
-	return holderAdapter{h: h, ctx: ctx}, nil
+	return holderAdapter{h: h}, nil
 }
 
 type lockAdapter struct {
@@ -47,19 +47,22 @@ func (a lockAdapter) Acquire(ctx context.Context, _ string) (lock.Holder, error)
 		}
 		return nil, err
 	}
-	return holderAdapter{h: h, ctx: ctx}, nil
+	return holderAdapter{h: h}, nil
 }
 
-// holderAdapter bridges *Holder.Release into the simpler
-// lock.Holder.Release() signature. The original ctx from Acquire
-// is captured so Release uses it for the cleanup Redis call —
-// callers that want a different ctx for cleanup should hold the
-// concrete *Holder and call ReleaseContext directly.
+// holderAdapter bridges *Holder into lock.Holder. Release follows the
+// library-wide rule (its own bounded background context), so a
+// release no longer depends on the context passed to Acquire, which
+// may have ended by then. ReleaseContext, Lost and Err are forwarded,
+// so lock.ReleaseContext and lock.Lost work through the adapter.
 type holderAdapter struct {
-	h   *Holder
-	ctx context.Context
+	h *Holder
 }
 
-func (a holderAdapter) Release() error {
-	return a.h.ReleaseContext(a.ctx)
-}
+func (a holderAdapter) Release() error { return a.h.Release() }
+
+func (a holderAdapter) ReleaseContext(ctx context.Context) error { return a.h.ReleaseContext(ctx) }
+
+func (a holderAdapter) Lost() <-chan struct{} { return a.h.Lost() }
+
+func (a holderAdapter) Err() error { return a.h.Err() }
