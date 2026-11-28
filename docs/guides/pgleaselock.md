@@ -74,11 +74,11 @@ CREATE TABLE IF NOT EXISTS ubgo_lock_leases (
 
 | Call | What it does in SQL |
 |---|---|
-| `Acquire` | One statement. Locks the existing row with `FOR UPDATE SKIP LOCKED`; if the lease is released or expired, sets fence = fence + 1 and a new expiry; if the name is new, inserts it with fence 1. Nothing returned = `ErrLocked`. |
+| `Acquire` | One statement. Locks the existing row with `FOR UPDATE SKIP LOCKED`; if the lease is released or expired, sets fence = fence + 1 and a new expiry; if the name is new, inserts it with fence 1. When nothing is taken, the same statement reads the held row (no lock, no wait) and Acquire returns `ErrLocked` as a `*LeaseError` with that key's fence, expiry and owner. |
 | `Extend` | `UPDATE ... SET expires_at = now + ttl WHERE name = $1 AND fence = $2 AND expires_at > now`. |
 | `Release` | Sets `expires_at = NULL` where the fence is still ours. The row and the fence stay. |
 | `VerifyTx` | `SELECT fence, expires_at ... FOR SHARE` inside your transaction, then compares. |
-| `AcquireAll` | One transaction: the `Acquire` statement for each name in sorted order; any `ErrLocked` rolls everything back. |
+| `AcquireAll` | One transaction: the `Acquire` statement for each name in sorted order; any `ErrLocked` rolls everything back and is returned as a `*LeaseError` for the first held key in sorted order. |
 | `Migrate` | One transaction: `pg_advisory_xact_lock` + `CREATE TABLE IF NOT EXISTS`. |
 
 **Never waits on another transaction.** Because the row is locked with `SKIP LOCKED`, a row held by someone's fenced transaction counts as taken: `Acquire` returns `ErrLocked` at once instead of waiting. This also means an abandoned `Acquire` (context cancelled, client gone) cannot sit on the server and take the lease later.
@@ -152,14 +152,19 @@ No connection is held between steps, so a pooler in transaction mode is fine and
 
 ```go
 group, err := locks.AcquireAll(ctx, []string{"tenant-bob", "tenant-alice"})
-if errors.Is(err, pgleaselock.ErrLocked) {
-    return nil // one is busy; nothing was taken
+var le *pgleaselock.LeaseError
+if errors.As(err, &le) && errors.Is(err, pgleaselock.ErrLocked) {
+    // one is busy; nothing was taken
+    log.Printf("%s is being written by %q until %v", le.Key, le.Owner, le.ExpiresAt)
+    return nil
 }
 if err != nil {
     return err
 }
 defer group.Release()
 ```
+
+A refused `Acquire` or `AcquireAll` names the lease in the way: the `*LeaseError` (which unwraps to `ErrLocked`) carries the held `Key` (for `AcquireAll`, the first held key in sorted order), its `CurrentFence`, `ExpiresAt` and `Owner`, read by the statement that found it held. Reporting "this table is being written by another worker until T" needs no `Inspect` call, which would cost a round trip and could race with the holder's release. `CurrentFence` is 0 only when no row was visible yet (another caller's first insert of a new key still in flight).
 
 Names are de-duplicated and sorted; `Group.VerifyTx`, `Extend` and `Release` work in the same order, so overlapping callers cannot deadlock.
 

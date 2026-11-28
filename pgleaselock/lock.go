@@ -27,7 +27,8 @@ func New(db *sql.DB, name string, opts ...Option) *Lock {
 func (l *Lock) Name() string { return l.name }
 
 // Acquire takes the lease. It returns a [Holder] on success,
-// [ErrLocked] when another holder's lease is live, or any error from
+// [ErrLocked] when another holder's lease is live (as a *LeaseError
+// naming the held key, its fence, expiry and owner), or any error from
 // the database.
 func (l *Lock) Acquire(ctx context.Context, opts ...Option) (*Holder, error) {
 	return acquire(ctx, l.db, l.name, applyOptions(l.cfg, opts))
@@ -84,21 +85,35 @@ func Migrate(ctx context.Context, db *sql.DB, opts ...Option) (err error) {
 func isLocked(err error) bool { return errors.Is(err, ErrLocked) }
 
 // takeRow runs the acquire statement for key on q (the pool or a
-// transaction). It returns ErrLocked when a live lease exists.
+// transaction). When a live lease exists it returns a *LeaseError
+// wrapping ErrLocked that describes the held row, as read by the same
+// statement.
 func takeRow(ctx context.Context, q queryer, table, key, owner string, cfg config) (uint64, time.Time, error) {
 	var (
-		fence     int64
-		expiresAt time.Time
+		taken     bool
+		fence     sql.NullInt64
+		expiresAt sql.NullTime
+		heldBy    sql.NullString
 	)
 	err := q.QueryRowContext(ctx, fmt.Sprintf(acquireSQL, table, clockExpr("$4")),
-		key, owner, cfg.ttl.Microseconds(), cfg.now()).Scan(&fence, &expiresAt)
+		key, owner, cfg.ttl.Microseconds(), cfg.now()).Scan(&taken, &fence, &expiresAt, &heldBy)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return 0, time.Time{}, ErrLocked
+		// Not expected (the refused branch always returns a row), but
+		// still a refusal, not a failure.
+		return 0, time.Time{}, &LeaseError{Key: key, Err: ErrLocked}
 	case err != nil:
 		return 0, time.Time{}, fmt.Errorf("pgleaselock: acquire %q: %w", key, err)
+	case !taken:
+		return 0, time.Time{}, &LeaseError{
+			Key:          key,
+			CurrentFence: uint64(fence.Int64), //nolint:gosec // fence is CHECK (fence > 0); 0 when NULL
+			ExpiresAt:    expiresAt.Time,
+			Owner:        heldBy.String,
+			Err:          ErrLocked,
+		}
 	}
-	return uint64(fence), expiresAt, nil //nolint:gosec // fence is CHECK (fence > 0)
+	return uint64(fence.Int64), expiresAt.Time, nil //nolint:gosec // fence is CHECK (fence > 0)
 }
 
 // ownerFor is the owner column value, with the trace ID when one is
@@ -133,10 +148,14 @@ func acquire(ctx context.Context, db *sql.DB, name string, cfg config) (h *Holde
 	table, _ := quoteTable(cfg.table) // validated above
 	owner := ownerFor(cfg, traceID)
 
+	var firstLocked error // slot 0's refusal, reported when every slot is held
 	for slot := 0; slot < cfg.maxConcurrent; slot++ {
 		key := slotKey(name, slot, cfg.maxConcurrent)
 		fence, expiresAt, terr := takeRow(ctx, db, table, key, owner, cfg)
 		if isLocked(terr) {
+			if firstLocked == nil {
+				firstLocked = terr
+			}
 			continue
 		}
 		if terr != nil {
@@ -146,7 +165,7 @@ func acquire(ctx context.Context, db *sql.DB, name string, cfg config) (h *Holde
 		h.startRenew()
 		return h, nil
 	}
-	return nil, ErrLocked
+	return nil, firstLocked
 }
 
 // sortedKeys returns names sorted and without duplicates.
@@ -204,10 +223,7 @@ func acquireAll(ctx context.Context, db *sql.DB, names []string, cfg config) (g 
 		fence, expiresAt, terr := takeRow(ctx, tx, table, key, owner, cfg)
 		if terr != nil {
 			cfg.observe.recordAcquire(key, outcomeFor(terr), time.Since(start), traceID, terr)
-			if isLocked(terr) {
-				return nil, fmt.Errorf("pgleaselock: %q: %w", key, ErrLocked)
-			}
-			return nil, terr
+			return nil, terr // a *LeaseError naming key when it is held
 		}
 		got[i] = taken{fence: fence, expiresAt: expiresAt}
 	}

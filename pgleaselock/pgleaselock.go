@@ -98,25 +98,45 @@ var ErrLeaseExpired = errors.New("pgleaselock: lease expired")
 // Release.
 var ErrReleased = errors.New("pgleaselock: holder already released")
 
-// LeaseError carries the details behind [ErrLockLost] and
-// [ErrLeaseExpired]. It unwraps to one of the two, so callers can use
-// errors.Is for the kind and errors.As for the details.
+// LeaseError carries the details behind [ErrLocked], [ErrLockLost]
+// and [ErrLeaseExpired]. It unwraps to one of the three, so callers
+// can use errors.Is for the kind and errors.As for the details.
+//
+// For ErrLocked (a refused Acquire or AcquireAll) it describes the
+// lease that was in the way, read by the same statement that found it
+// held: Key is the held row (for AcquireAll, the first held key in
+// sorted order; in semaphore mode, slot 0), Fence is 0 (the caller has
+// none yet), and CurrentFence, ExpiresAt and Owner are the holder's.
 type LeaseError struct {
 	// Key is the lease row's name.
 	Key string
-	// Fence is the fence the caller presented.
+	// Fence is the fence the caller presented (0 for ErrLocked).
 	Fence uint64
-	// CurrentFence is the fence stored in the row (0 when no row).
+	// CurrentFence is the fence stored in the row (0 when no row was
+	// visible, for example a first insert of the key still in flight).
 	CurrentFence uint64
 	// ExpiresAt is the row's expiry (zero when released or no row).
 	ExpiresAt time.Time
-	// Err is ErrLockLost or ErrLeaseExpired.
+	// Owner is the row's owner column (set for ErrLocked; empty when
+	// the holder stored none).
+	Owner string
+	// Err is ErrLocked, ErrLockLost or ErrLeaseExpired.
 	Err error
 }
 
 func (e *LeaseError) Error() string {
+	if errors.Is(e.Err, ErrLocked) {
+		msg := fmt.Sprintf("%v (key %q, current fence %d", e.Err, e.Key, e.CurrentFence)
+		if !e.ExpiresAt.IsZero() {
+			msg += ", expires " + e.ExpiresAt.UTC().Format(time.RFC3339Nano)
+		}
+		if e.Owner != "" {
+			msg += fmt.Sprintf(", owner %q", e.Owner)
+		}
+		return msg + ")"
+	}
 	return fmt.Sprintf("%v (key %q, fence %d, current fence %d)", e.Err, e.Key, e.Fence, e.CurrentFence)
 }
 
-// Unwrap returns ErrLockLost or ErrLeaseExpired.
+// Unwrap returns ErrLocked, ErrLockLost or ErrLeaseExpired.
 func (e *LeaseError) Unwrap() error { return e.Err }

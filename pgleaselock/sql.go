@@ -55,9 +55,15 @@ const createTableSQL = `CREATE TABLE IF NOT EXISTS %s (
 
 // acquireSQL takes the row over when the previous lease is released
 // (expires_at NULL) or expired, raising the fence by one, or inserts it
-// with fence 1 when the key is new. No row returned means the lease is
-// live, or its row is locked by another transaction (a VerifyTx in
-// progress): ErrLocked.
+// with fence 1 when the key is new. It returns one row: taken = true
+// with the new fence and expiry, or taken = false when the lease is
+// live or its row is locked by another transaction (a VerifyTx in
+// progress): ErrLocked. The refused row carries the held lease's
+// fence, expiry and owner, read by this same statement (a plain MVCC
+// read, which neither waits for nor takes a row lock), so the caller
+// can name the holder without a second round trip that could race
+// with its release. They are NULL when no row is visible to the
+// statement (a first insert of the key still in flight elsewhere).
 //
 // The existing row is locked with FOR UPDATE SKIP LOCKED, so Acquire
 // never waits for another transaction's row lock. That matters beyond
@@ -87,9 +93,13 @@ ins AS (
   ON CONFLICT (name) DO NOTHING
   RETURNING fence, expires_at
 )
-SELECT fence, expires_at FROM upd
+SELECT true AS taken, fence, expires_at, NULL::text AS owner FROM upd
 UNION ALL
-SELECT fence, expires_at FROM ins`
+SELECT true, fence, expires_at, NULL::text FROM ins
+UNION ALL
+SELECT false, h.fence, h.expires_at, h.owner
+FROM clk LEFT JOIN %[1]s AS h ON h.name = $1
+WHERE NOT EXISTS (SELECT 1 FROM upd) AND NOT EXISTS (SELECT 1 FROM ins)`
 
 // extendSQL pushes expires_at forward while the fence is ours and the
 // lease is live. $1 key, $2 fence, $3 ttl µs, $4 now or NULL.

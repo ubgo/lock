@@ -15,6 +15,7 @@ each module also has its own per-module CHANGELOG.
 ### Added
 
 - New module `github.com/ubgo/lock/pgleaselock` (tag `pgleaselock/v0.1.0` when released): a Postgres lease kept as a row on `database/sql`, with a stored fence that rises by one per take and never goes back, `VerifyTx` to check and hold the fence inside the caller's own transaction, `AcquireAll` for several leases in sorted order, auto-renew, and an explicit idempotent `Migrate`. It holds no connection between calls and imports no driver. `pglock` is unchanged; the README's "Which Postgres backend" section says when to pick which.
+- `pgleaselock`: a refused `Acquire` or `AcquireAll` returns a `*LeaseError` (unwrapping to `ErrLocked`) that names the held key, its fence, expiry and owner, read in the same statement, so a caller can report which resource is busy and until when without an extra, racy `Inspect`.
 
 ### Changed
 
