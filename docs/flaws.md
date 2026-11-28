@@ -198,9 +198,9 @@ network hiccup that triggers a pool reconnect quietly drops the
 lock. Your code keeps running, thinking it holds the lock,
 until the next `Holder.Release` runs and (correctly) reports
 no-op. If you depend on the lock for correctness during the
-work, use fencing tokens (currently planned for pglock —
-`txid_current()` would work) or mod_revision-style protection
-from the consumer end.
+work, check a fence where you write: `pgleaselock` stores one per
+name and checks it inside your transaction (`VerifyTx`), or use
+mod_revision-style protection from the consumer end.
 
 ### String-name → int64 collision possible (but unlikely)
 
@@ -210,18 +210,62 @@ Postgres advisory lock. For 1M lock names, the birthday
 probability is ~3e-8 — effectively zero, but technically
 possible.
 
-### No fencing token
+### Fencing token is not stored
 
-`pglock` doesn't currently expose a fencing token. The natural
-fit is `txid_current()` on the holder's session, but it's not
-yet wired up. Use `etcdlock` if you need globally-monotonic
-fences.
+`Holder.Token()` is `txid_current()` taken on the holder's session
+at Acquire. It is kept only in the `Holder`: no table records it,
+so another transaction cannot ask "is this token still the current
+one for this lock". Each Acquire also consumes a transaction id to
+produce it. Use `pgleaselock` when the fence must be checked where
+you write, or `etcdlock` for globally-monotonic fences.
+
+### Holds a session; not for poolers in transaction mode
+
+The lock lives in the database session, so it needs a dedicated
+connection for its whole life. It cannot span many transactions
+behind a pooler in transaction mode (PgBouncer and similar), and
+it runs on pgx's own pool, so an application on `database/sql`
+cannot share its pool or transaction with it. `pgleaselock` is the
+row-based alternative for those cases.
 
 ### No semaphore mode
 
 `pg_advisory_lock` is binary — held or not. To get N-holders,
 you'd need a custom table with row-level locks. Not currently
 shipped.
+
+## pgleaselock
+
+### Crash recovery waits for the TTL
+
+A dead holder's lease stays until it expires. `pglock` releases
+instantly when the session ends; here you size a TTL and extend it
+(`Extend` or `WithRenewInterval`) for long jobs.
+
+### An open fenced transaction blocks takeover
+
+`VerifyTx` locks the lease row `FOR SHARE` until the caller's
+transaction ends. That is the point (no takeover before your
+writes commit), but a transaction left open keeps the lease even
+after it expires, and the holder's own `Extend` / `Release` wait
+for it. Keep fenced transactions short.
+
+### Rows are kept forever
+
+Release keeps the row so the fence never goes back. The table
+grows by one row per distinct lock name. Deleting a row resets
+that name's fence to 1; only do it for names no longer in use.
+
+### One table and one clock per deployment
+
+Every process sharing locks must use the same `WithTable` and the
+same clock (the database clock unless a test injects one).
+Mixing an injected clock with the database clock breaks expiry.
+
+### Not reentrant
+
+Acquiring a held name again returns `ErrLocked`, in the same
+process too — unlike `pglock`.
 
 ## etcdlock
 

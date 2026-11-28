@@ -2,7 +2,7 @@
 
 This page benchmarks `ubgo/lock` against the most-starred Go locking
 libraries on GitHub (as of 2026). The pitch isn't that any one
-ubgo backend is unique — it's that **the family ships all five
+ubgo backend is unique — it's that **the family ships all six
 mechanisms behind one consistent interface, with crash safety,
 fencing, and observability across the board**.
 

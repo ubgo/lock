@@ -30,6 +30,7 @@ jobs:
           - "memlock"
           - "redislock"
           - "pglock"
+          - "pgleaselock"
           - "etcdlock"
           - "contrib/gocronlock"
     steps:
@@ -72,6 +73,7 @@ jobs:
           - "memlock"
           - "redislock"
           - "pglock"
+          - "pgleaselock"
           - "etcdlock"
           - "contrib/gocronlock"
     steps:

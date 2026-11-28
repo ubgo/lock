@@ -80,9 +80,26 @@ A's write is no-op'd at the consumer. Correctness preserved.
 | `filelock` | Per-name sidecar `<dir>/<name>.fence` (text counter, INCR-via-rename) | Per-name; strict in singleton, best-effort in semaphore |
 | `redislock` | Redis `INCR <prefix>:<name>:fence` | Per-name; strict (Redis serializes INCR on a single key) |
 | `etcdlock` | etcd `mod_revision` of the lock key write | **Global** — monotonic across the entire etcd cluster |
-| `pglock` | Not currently exposed (planned: `txid_current()`) | n/a |
+| `pglock` | `txid_current()` on the holder's session at Acquire; kept only in the `Holder`, stored nowhere else | Per Postgres instance; rises, but not per name and not checkable by another transaction |
+| `pgleaselock` | `fence` column of the lease row: +1 on every successful take, kept on Release | Per-name (per slot in semaphore mode); strict; checkable in any transaction (`VerifyTx`) |
 | `flock` | Not currently exposed (planned: same sidecar approach as filelock) | n/a |
 | `memlock` | Per-name `atomic.Uint64` | Per-name; strict |
+
+## Checking the fence where you write (pgleaselock)
+
+The consumer-side check above needs somewhere to keep "highest token seen". When the protected writes go to the same Postgres as the lock, `pgleaselock` does the check for you: the fence lives in the lease row, and `VerifyTx` locks that row inside your own transaction and compares.
+
+```go
+tx, _ := db.BeginTx(ctx, nil)
+if err := holder.VerifyTx(ctx, tx); err != nil {
+    _ = tx.Rollback() // ErrLockLost: someone took over; ErrLeaseExpired: lease lapsed
+    return err
+}
+// ... writes ...
+return tx.Commit()
+```
+
+While the transaction is open the row is locked `FOR SHARE`, so a takeover is refused until it ends. A paused holder that wakes after someone else took the lease gets `ErrLockLost` and its writes never commit. A process that has only the key and the token can do the same check with `Factory.VerifyTx(ctx, tx, key, fence)`.
 
 ## Strict vs best-effort
 
@@ -188,7 +205,7 @@ Choose your scope:
 - **Global**: a single counter across all locks. Useful when
   protected resources span multiple lock names.
 
-`redislock` and `filelock` are per-name. `etcdlock` is global.
+`redislock`, `filelock` and `pgleaselock` are per-name. `etcdlock` is global. `pglock`'s txid is instance-wide but issued for every transaction, so it orders acquires without being a per-name counter.
 
 ## What fencing doesn't solve
 
@@ -202,8 +219,6 @@ Choose your scope:
 
 ## Roadmap
 
-- `pglock` — expose `txid_current()` as a fencing token. Globally
-  monotonic across the Postgres instance.
 - `flock` — sidecar counter (same approach as filelock).
 - Cross-backend interface for fencing (currently only on the
   concrete `*Holder`, not on `lock.Holder`). Extension to

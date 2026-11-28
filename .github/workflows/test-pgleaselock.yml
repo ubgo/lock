@@ -1,0 +1,64 @@
+# Manual only (owner's call, 2026-10-13: Actions minutes are a budget). To run automatically again, replace the on: block with:
+#   on:
+#     push:
+#       branches: [main]
+#       paths:
+#         - 'pgleaselock/**'
+#         - '.github/workflows/test-pgleaselock.yml'
+#     pull_request:
+#       paths:
+#         - 'pgleaselock/**'
+#         - '.github/workflows/test-pgleaselock.yml'
+
+name: test pgleaselock
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+    working-directory: pgleaselock
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: pgleaselock
+          POSTGRES_PASSWORD: pgleaselock
+          POSTGRES_DB: pgleaselock_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.24"
+      - run: go vet ./...
+      - run: go build ./...
+      - env:
+          PGLEASELOCK_TEST_DSN: postgres://pgleaselock:pgleaselock@localhost:5432/pgleaselock_test?sslmode=disable
+        run: go test -race -coverprofile=cover.out ./...
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cover-pgleaselock
+          path: pgleaselock/cover.out
+          if-no-files-found: ignore
+      - uses: codecov/codecov-action@v5
+        with:
+          files: pgleaselock/cover.out
+          flags: pgleaselock
+          fail_ci_if_error: false
