@@ -1,7 +1,7 @@
 # Design — crash recovery across the family
 
-What happens when the holder process dies mid-job? Five backends,
-five mechanisms. This page documents each in detail so you can
+What happens when the holder process dies mid-job? Six backends,
+six mechanisms. This page documents each in detail so you can
 reason about your service's failure mode.
 
 ## TL;DR
@@ -10,6 +10,7 @@ reason about your service's failure mode.
 |---|---|---|---|
 | `flock` | Kernel releases on fd close | **Immediate** | None — kernel does it. |
 | `pglock` | Postgres releases on session disconnect | **Immediate** | None — DB does it. |
+| `pgleaselock` | Lease row expiry (database clock) | Up to TTL | TTL must be sized; Extend or auto-renew for long jobs. |
 | `redislock` | TTL expiry | Up to TTL (typically 30s–10m) | TTL must be sized; tradeoff. |
 | `etcdlock` | Lease expiry | Up to TTL (typically 30s–60s) | TTL + auto-keepalive overhead. |
 | `filelock` | PID probe + `WithStaleAfter` + `Sweep` | PID probe: instant; otherwise up to stale window | Operator visibility into stale markers. |
@@ -68,9 +69,27 @@ descriptor**. The lock is automatically released when:
 - Your code keeping a Holder around after the underlying
   connection reset. Holder.Release will (correctly) report
   no-op, but your code may have done un-protected work since
-  the disconnect. Mitigation: fencing tokens (planned).
+  the disconnect. Mitigation: `pgleaselock`, whose fence is
+  checked inside your own transaction (`VerifyTx`).
 
-## redislock
+## pgleaselock
+
+The lease is a row with `expires_at`; no session or connection is tied to it. Release happens when:
+
+- You call `Holder.Release`: `expires_at` is cleared, the row and its fence stay.
+- The TTL passes without an `Extend` (manual or `WithRenewInterval`): the next `Acquire` takes the row over with fence + 1.
+
+**Failure modes it handles:**
+
+- Process crash, OOM, `kill -9`: the lease expires after the TTL.
+- Connection drops, pooler restarts, Postgres restarts: nothing is lost, because nothing lived in the session. The holder keeps its lease as long as it extends in time.
+- A paused holder (GC, swap) that wakes after expiry: its `Extend` returns `ErrLockLost` or `ErrLeaseExpired`, and `VerifyTx` refuses its transaction, so its writes do not commit.
+
+**Failure modes it does NOT handle:**
+
+- Fast recovery: a dead holder blocks the name for up to the TTL.
+- A fenced transaction left open: while `VerifyTx` holds the row, nobody can take the lease over, even after expiry. Keep those transactions short.
+
 
 `SET key value NX EX <ttl>` records the holder in Redis with an
 auto-expiry. Release happens when:

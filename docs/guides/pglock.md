@@ -20,7 +20,13 @@
 
 - You don't already run Postgres — adding it just for locking is
   rarely justified.
-- You need **fencing tokens** (currently not implemented; planned).
+- You need a **fencing token another transaction can check**: pglock's
+  token is `txid_current()` taken at Acquire and stored nowhere. Use
+  [`pgleaselock`](./pgleaselock.md).
+- The lock must **outlive a connection** (a job across many
+  transactions, a pooler in transaction mode) or your app is on
+  `database/sql`: pglock holds a pgx connection per lock. Use
+  [`pgleaselock`](./pgleaselock.md).
 - You need **semaphore mode** (N-holders) — `pg_advisory_lock` is
   binary; you'd need a custom approach.
 - You need lockless multi-region distribution — Postgres is
@@ -241,10 +247,11 @@ list. Highlights:
 - **One connection per held lock** — pool sizing matters.
 - **Postgres connection drops release the lock** silently — your
   code may keep running thinking it holds the lock. Mitigation:
-  fencing tokens (currently not exposed; planned via `txid_current()`).
+  [`pgleaselock`](./pgleaselock.md), whose fence your transaction checks.
 - **String → int64 hash collision** — possible but vanishingly
   rare (3e-8 at 1M names).
-- **No fencing token currently exposed.**
+- **Fencing token not stored**: `Token()` is `txid_current()` at
+  Acquire; nothing else can compare against it.
 - **No semaphore mode.**
 
 ## Migration

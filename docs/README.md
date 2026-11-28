@@ -14,6 +14,7 @@ flaws.
 - [`guides/flock.md`](./guides/flock.md) — flock(2) / LockFileEx (single host)
 - [`guides/redislock.md`](./guides/redislock.md) — Redis (multi-host, AP)
 - [`guides/pglock.md`](./guides/pglock.md) — Postgres advisory (multi-host)
+- [`guides/pgleaselock.md`](./guides/pgleaselock.md) — Postgres lease row on `database/sql` (multi-host, fence checkable in your transaction)
 - [`guides/etcdlock.md`](./guides/etcdlock.md) — etcd (multi-host, CP)
 - [`guides/memlock.md`](./guides/memlock.md) — in-memory (tests)
 - [`guides/gocronlock.md`](./guides/gocronlock.md) — gocron v2 adapter

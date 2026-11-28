@@ -12,6 +12,14 @@ each module also has its own per-module CHANGELOG.
 
 ## [Unreleased]
 
+### Added
+
+- New module `github.com/ubgo/lock/pgleaselock` (tag `pgleaselock/v0.1.0` when released): a Postgres lease kept as a row on `database/sql`, with a stored fence that rises by one per take and never goes back, `VerifyTx` to check and hold the fence inside the caller's own transaction, `AcquireAll` for several leases in sorted order, auto-renew, and an explicit idempotent `Migrate`. It holds no connection between calls and imports no driver. `pglock` is unchanged; the README's "Which Postgres backend" section says when to pick which.
+
+### Changed
+
+- Docs: `pglock`'s fencing token is described as what it is (`txid_current()` at acquire, stored nowhere) in the README matrix, `docs/family-comparison.md`, `docs/design/fencing-tokens.md`, `docs/flaws.md` and `docs/guides/pglock.md`, which had called it missing or planned.
+
 ## [v0.1.0] - 2026-05-04
 
 ### Added

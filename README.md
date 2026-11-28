@@ -1,7 +1,7 @@
 # ubgo/lock
 
-> **One interface, five backends.** Pick `filelock`, `flock`,
-> Redis, Postgres, or etcd. Swap them with one line.
+> **One interface, six backends.** Pick `filelock`, `flock`,
+> Redis, Postgres (advisory lock or lease row), or etcd. Swap them with one line.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/ubgo/lock.svg)](https://pkg.go.dev/github.com/ubgo/lock)
 [![Go Report Card](https://goreportcard.com/badge/github.com/ubgo/lock)](https://goreportcard.com/report/github.com/ubgo/lock)
@@ -12,7 +12,7 @@
 
 A family of named-mutex implementations for Go. Single-host
 (`filelock`, `flock`) and distributed (`redislock`, `pglock`,
-`etcdlock`) backends share one tiny `Locker` interface — your
+`pgleaselock`, `etcdlock`) backends share one tiny `Locker` interface — your
 caller code swaps backends without changing. Crash recovery,
 fencing tokens, semaphore mode, and observability hooks ship
 with every backend out of the box.
@@ -23,6 +23,7 @@ with every backend out of the box.
 - [Why another lock library?](#why-another-lock-library)
 - [Pick a backend in 30 seconds](#pick-a-backend-in-30-seconds)
 - [Comparison matrix](#comparison-matrix)
+- [Which Postgres backend: pglock or pgleaselock?](#which-postgres-backend-pglock-or-pgleaselock)
 - [TL;DR for each backend](#tldr-for-each-backend)
 - [60-second tour: code that works for every backend](#60-second-tour-code-that-works-for-every-backend)
 - [End-to-end use cases](#end-to-end-use-cases)
@@ -44,6 +45,7 @@ graph TB
     subgraph Distributed
         RL["redislock<br/><i>SET NX EX + Lua</i>"]
         PL["pglock<br/><i>pg_try_advisory_lock</i>"]
+        PLL["pgleaselock<br/><i>lease row + stored fence</i>"]
         EL["etcdlock<br/><i>lease + concurrency.Mutex</i>"]
     end
     subgraph Tests + integration
@@ -54,6 +56,7 @@ graph TB
     FK ---|AsLocker| I
     RL ---|AsLocker| I
     PL ---|AsLocker| I
+    PLL ---|AsLocker| I
     EL ---|AsLocker| I
     ML ---|AsLocker| I
     GC -.wraps.-> I
@@ -61,7 +64,8 @@ graph TB
 
 Each subpath is its **own Go module** with its own `go.mod`. Importing
 `github.com/ubgo/lock/redislock` pulls only Redis deps; importing
-`github.com/ubgo/lock/pglock` pulls only Postgres deps. **No
+`github.com/ubgo/lock/pglock` pulls only Postgres deps;
+`github.com/ubgo/lock/pgleaselock` pulls none (you bring the driver). **No
 forced-deps; no kitchen sink.**
 
 ```
@@ -70,6 +74,7 @@ github.com/ubgo/lock/filelock                  marker file
 github.com/ubgo/lock/flock                     flock(2) / LockFileEx
 github.com/ubgo/lock/redislock                 Redis SET NX EX
 github.com/ubgo/lock/pglock                    Postgres advisory
+github.com/ubgo/lock/pgleaselock               Postgres lease row (database/sql)
 github.com/ubgo/lock/etcdlock                  etcd lease + Mutex
 github.com/ubgo/lock/memlock                   in-memory test backend
 github.com/ubgo/lock/contrib/gocronlock        gocron v2 adapter
@@ -84,7 +89,7 @@ swap mechanisms when your infra changes (single-host → distributed).
 
 `ubgo/lock` is the **batteries-included family**:
 
-- **One contract.** All five backends satisfy `lock.Locker`. Your
+- **One contract.** All six backends satisfy `lock.Locker`. Your
   service code accepts `lock.Locker` and you swap concrete factories
   at startup. `flock` for local dev → `pglock` in staging →
   `etcdlock` in prod, with zero application-code changes.
@@ -111,13 +116,16 @@ flowchart TD
     SingleHostQ -- yes --> filelock(["filelock<br/><i>rich operator surface</i>"])
     SingleHostQ -- no --> flock(["flock<br/><i>smaller API, kernel-fenced</i>"])
     SingleHost -- no --> Infra{Already running...}
-    Infra -- Postgres --> pglock(["pglock<br/><i>no TTL, session-tied</i>"])
+    Infra -- Postgres --> PgQ{Lock must outlive a connection<br/>/ fence checked in your tx<br/>/ database/sql?}
+    PgQ -- no --> pglock(["pglock<br/><i>no TTL, session-tied</i>"])
+    PgQ -- yes --> pgleaselock(["pgleaselock<br/><i>lease row, stored fence</i>"])
     Infra -- Redis --> redislock(["redislock<br/><i>AP, tune TTL</i>"])
     Infra -- etcd --> etcdlock(["etcdlock<br/><i>CP, mod_revision fence</i>"])
     Infra -- nothing yet --> WhichInfra((operationally<br/>justify adding<br/>infra))
     style filelock fill:#dbeafe,stroke:#3b82f6,color:#000
     style flock fill:#dbeafe,stroke:#3b82f6,color:#000
     style pglock fill:#dcfce7,stroke:#22c55e,color:#000
+    style pgleaselock fill:#dcfce7,stroke:#22c55e,color:#000
     style redislock fill:#dcfce7,stroke:#22c55e,color:#000
     style etcdlock fill:#dcfce7,stroke:#22c55e,color:#000
 ```
@@ -127,20 +135,41 @@ For unit tests, every backend has the same shape — substitute
 
 ## Comparison matrix
 
-| Concern | filelock | flock | redislock | pglock | etcdlock |
-|---|---|---|---|---|---|
-| **Scope** | single-host | single-host | multi-host | multi-host | multi-host |
-| **Crash recovery** | PID probe + stale window + Sweep | Kernel — instant on fd close | TTL expiry | Session close | Lease expiry |
-| **Need extra infra** | none | none | Redis | Postgres | etcd cluster |
-| **TTL to tune** | optional | none | yes | none | yes |
-| **Reentrant** | no | no | no | **yes** (PG native) | no |
-| **Fencing tokens** | per-name sidecar | per-name sidecar | per-name INCR | per-session txid | **mod_revision (global)** |
-| **Semaphore (`WithMaxConcurrent`)** | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Sweep** | ✅ | n/a (kernel cleans) | n/a (TTL cleans) | n/a (session cleans) | n/a (lease cleans) |
-| **Operator visibility** | rich marker fields | none | `redis-cli GET <key>` | `pg_locks` view | `etcdctl get <key>` |
-| **Observability hooks** | ✅ slog/metrics/spans | ✅ same | ✅ same | ✅ same | ✅ same |
-| **TraceID propagation** | marker debug field | slog field | embedded in SET value | via `application_name` | in lock key value |
-| **Strong consistency** | local-fs only | local-fs only | weakly (AP) | ACID single primary | ✅ Raft |
+| Concern | filelock | flock | redislock | pglock | pgleaselock | etcdlock |
+|---|---|---|---|---|---|---|
+| **Scope** | single-host | single-host | multi-host | multi-host | multi-host | multi-host |
+| **Crash recovery** | PID probe + stale window + Sweep | Kernel — instant on fd close | TTL expiry | Session close | TTL expiry | Lease expiry |
+| **Need extra infra** | none | none | Redis | Postgres | Postgres (one table) | etcd cluster |
+| **TTL to tune** | optional | none | yes | none | yes | yes |
+| **Reentrant** | no | no | no | **yes** (PG native) | no | no |
+| **Fencing tokens** | per-name sidecar | per-name sidecar | per-name INCR | txid at acquire (not stored) | **per-name, stored; checkable in your tx** | **mod_revision (global)** |
+| **Semaphore (`WithMaxConcurrent`)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Sweep** | ✅ | n/a (kernel cleans) | n/a (TTL cleans) | n/a (session cleans) | n/a (TTL cleans) | n/a (lease cleans) |
+| **Operator visibility** | rich marker fields | none | `redis-cli GET <key>` | `pg_locks` view | `SELECT` the lease table | `etcdctl get <key>` |
+| **Observability hooks** | ✅ slog/metrics/spans | ✅ same | ✅ same | ✅ same | ✅ same | ✅ same |
+| **TraceID propagation** | marker debug field | slog field | embedded in SET value | via `application_name` | in `owner` column | in lock key value |
+| **Strong consistency** | local-fs only | local-fs only | weakly (AP) | ACID single primary | ACID single primary | ✅ Raft |
+
+## Which Postgres backend: pglock or pgleaselock?
+
+Both run on the Postgres you already have. They make opposite trade-offs:
+
+| | `pglock` | `pgleaselock` |
+|---|---|---|
+| Mechanism | `pg_try_advisory_lock` (session) | row with expiry + stored fence |
+| Driver | pgx (`*pgxpool.Pool`) | `database/sql` (`*sql.DB`), driver of your choice |
+| Connection held while locked | yes, one per held lock | no |
+| Pooler in transaction mode | no | yes |
+| Crash recovery | immediate (session ends) | after the TTL |
+| TTL to size | none | yes (`Extend` or auto-renew) |
+| Fencing token | `txid_current()` at acquire, stored nowhere | per name, +1 per take, never goes back |
+| Check "is this fence still current" in another transaction | no | yes (`VerifyTx`, row locked for your tx) |
+| Several locks in one call | no | `AcquireAll` (sorted, all or nothing) |
+| Setup | none | `Migrate` once |
+
+**Pick `pglock`** for short critical sections where instant release on a crash matters most and one held connection per lock is fine.
+
+**Pick `pgleaselock`** when the lock must outlive a connection (a long job across many transactions, a pooler in transaction mode), when your writes must commit only while you still hold the lock, or when your application is on `database/sql`. Guide: [`docs/guides/pgleaselock.md`](./docs/guides/pgleaselock.md).
 
 ## TL;DR for each backend
 
@@ -151,6 +180,7 @@ For unit tests, every backend has the same shape — substitute
 | **`lock/flock`** | Kernel-fenced via `flock(2)` / `LockFileEx`. Smallest API; the kernel handles crash safety. The default if you're on one host and want zero ops. |
 | **`lock/redislock`** | Redis `SET NX EX` + Lua-guarded release. Best when you already run Redis and AP semantics are fine. |
 | **`lock/pglock`** | Postgres `pg_try_advisory_lock`. Session-tied — no TTL to tune. The default if you already run Postgres. |
+| **`lock/pgleaselock`** | Postgres lease kept as a row, on `database/sql`. Stored fence checkable inside your own transaction; holds no connection between calls (pooler-safe); several locks in one sorted call. |
 | **`lock/etcdlock`** | etcd lease + `concurrency.Mutex`. Strong (Raft) consistency, FIFO fairness, globally-monotonic mod_revision fencing. The default when you need rigorous correctness. |
 | **`lock/memlock`** | In-memory drop-in for tests. Same `lock.Locker` interface as production. |
 | **`lock/contrib/gocronlock`** | Adapter to `github.com/go-co-op/gocron/v2`. Hand any backend to `gocron.WithDistributedLocker`. |
@@ -386,6 +416,7 @@ Start here: [`docs/README.md`](./docs/README.md) is the full index.
 - [`docs/guides/flock.md`](./docs/guides/flock.md)
 - [`docs/guides/redislock.md`](./docs/guides/redislock.md)
 - [`docs/guides/pglock.md`](./docs/guides/pglock.md)
+- [`docs/guides/pgleaselock.md`](./docs/guides/pgleaselock.md)
 - [`docs/guides/etcdlock.md`](./docs/guides/etcdlock.md)
 - [`docs/guides/memlock.md`](./docs/guides/memlock.md)
 - [`docs/guides/gocronlock.md`](./docs/guides/gocronlock.md)
