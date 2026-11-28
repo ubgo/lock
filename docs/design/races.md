@@ -155,33 +155,24 @@ Postgres releases the lock when the SESSION ends. A's local
 view is stale until A's code happens to run a query that
 returns an error.
 
-**Mitigation**: shorter `tcp_keepalives_idle` so failed
-connections are detected fast. Plus fencing tokens (planned;
-currently not exposed by pglock).
+**Mitigation**: shorter `tcp_keepalives_idle` so failed connections are detected fast. pglock's `Holder.Token()` (`txid_current()` at Acquire) is stored nowhere, so it cannot be checked by the database for you; `pgleaselock` stores its fence in a row and checks it inside your transaction (`VerifyTx`).
 
-## flock per-fd vs per-process semantics
+## flock: the lock belongs to the open file
 
-- **Linux** — flock is per-fd. Two open file descriptors in the
-  same process can independently hold the lock.
-- **BSD / macOS** — flock is per-process. Two fds in the same
-  process see each other.
-- **Windows LockFileEx EXCLUSIVE** — per-handle (like Linux).
-
-If you're locking from multiple goroutines in the same process:
+`flock(2)` locks belong to the open file description on Linux, macOS and the BSDs alike, and `LockFileEx` locks belong to the handle on Windows. `ubgo/lock/flock` opens the file on every Acquire, so two Acquires in one process conflict just like two processes:
 
 ```go
-// On Linux:
 fd1 := openFD()
-fd2 := openFD()  // same file
+fd2 := openFD()  // same file, opened again
 flock(fd1, LOCK_EX|LOCK_NB)  // succeeds
-flock(fd2, LOCK_EX|LOCK_NB)  // FAILS (per-fd) — even same process
-
-// On macOS/BSD:
-flock(fd2, LOCK_EX|LOCK_NB)  // SUCCEEDS (per-process)
+flock(fd2, LOCK_EX|LOCK_NB)  // FAILS with EWOULDBLOCK — same process too
 ```
 
-We don't paper over this. Use `sync.Mutex` for goroutine-level
-coordination; use `flock` strictly for cross-process.
+(POSIX `fcntl` record locks are the per-process kind; flock does not use them.)
+
+## flock: deleting the lock file breaks the lock
+
+If a lock file is deleted while processes use it, one process can hold a lock on the old, now nameless file while another creates a new file at the same path and locks that one: two holders. Versions up to flock v0.1.1 deleted the file in `Release` and could hit this under contention; `Release` now keeps the file. Do not delete lock files of names in use.
 
 ## sync.Mutex vs lock.Locker
 

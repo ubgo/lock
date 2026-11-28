@@ -1,6 +1,6 @@
 package filelock
 
-// isStale runs the stale-detection algorithm (MISSION §4.8) against an
+// isStale runs the stale-detection algorithm (docs/design/crash-recovery.md) against an
 // existing marker, returning true when the marker should be reclaimed.
 //
 //	         ┌─────────────────────────────────────────────────────┐

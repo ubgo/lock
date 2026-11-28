@@ -18,8 +18,8 @@
 //	│ Crash safety             │ kernel          │ PID probe + Sweep   │
 //	│ Cross-host (NFS)         │ unreliable      │ explicit modes      │
 //	│ Operator visibility      │ no marker body  │ rich marker fields  │
-//	│ Semaphore (N holders)    │ planned         │ ✅                  │
-//	│ Fencing tokens           │ planned         │ ✅                  │
+//	│ Semaphore (N holders)    │ ✅              │ ✅                  │
+//	│ Fencing tokens           │ ✅              │ ✅                  │
 //	│ Native API across family │ ✅ same shape   │ ✅ same shape       │
 //	└──────────────────────────┴─────────────────┴─────────────────────┘
 //

@@ -1,10 +1,10 @@
-# Contributing to ubgo/locker
+# Contributing to ubgo/lock
 
-Thanks for your interest in `ubgo/locker`. This repository is licensed under the **Apache License 2.0**. Pull requests are welcome.
+Thanks for your interest in `ubgo/lock`. This repository is licensed under the **Apache License 2.0**. Pull requests are welcome.
 
 ## Scope
 
-This package is **deliberately tiny**. The interface is:
+The root package `github.com/ubgo/lock` is **deliberately tiny**. The interface is:
 
 ```go
 type Locker interface {
@@ -13,10 +13,12 @@ type Locker interface {
 type Holder interface {
     Release() error
 }
-var ErrLocked = errors.New("locker: locked")
+var ErrLocked = errors.New("lock: locked")
 ```
 
-PRs that add methods, options, or types to the public surface need a strong rationale — typically: a real consumer needs polymorphism over a feature that more than one of `filelock`/`flock`/`etcdlock`/`pglock`/`redislock` supports.
+The root package also defines the observability types every backend aliases (`MetricsRecorder`, `SpanStarter`, `TraceIDExtractor` and the `Outcome*` constants, in `observe.go`).
+
+PRs that add methods, options, or types to the public surface need a strong rationale — typically: a real consumer needs polymorphism over a feature that more than one of `filelock`/`flock`/`etcdlock`/`pglock`/`pgleaselock`/`redislock` supports.
 
 PRs in scope:
 
@@ -27,7 +29,7 @@ PRs in scope:
 PRs out of scope:
 
 - Adding fencing tokens, auto-renewal, max-concurrent, sweep, etc. to the interface — these belong on the concrete backend's typed surface
-- Implementations of `Locker` — those go in their own modules (`ubgo/filelock`, etc.)
+- New `Locker` implementations in the root package — each backend is its own Go module in a subdirectory (`filelock/`, `redislock/`, …) with its own `go.mod`, tags (`<dir>/vX.Y.Z`), README and CHANGELOG
 - Retry / backoff helpers — caller's responsibility
 
 ## Workflow
@@ -39,7 +41,7 @@ PRs out of scope:
 
 ## Code conventions
 
-- **Stdlib-only.** `go.mod` must have zero third-party `require` lines.
+- **Stdlib-only root.** The root `go.mod` must have zero third-party `require` lines. Backends may require only what their mechanism needs.
 - **Race detector mandatory.** Every test must pass under `-race`.
 - **Public API stability.** Once the module reaches v1.0.0, breaking changes require a major version bump and a strong rationale.
 

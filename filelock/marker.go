@@ -13,7 +13,7 @@ import (
 // marker is the deserialised contents of a marker file. Identity fields
 // (pid, pidStart, host, acquired) are read by Acquire and used in
 // staleness decisions; debug fields are informational only and never
-// inform an acquire-or-fail outcome — see MISSION §4.5.
+// inform an acquire-or-fail outcome — see docs/guides/filelock.md.
 type marker struct {
 	// Identity (consulted by Acquire)
 	pid      int

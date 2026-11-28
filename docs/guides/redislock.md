@@ -71,8 +71,7 @@ Two Redis primitives, combined:
    server.
 3. **Extend**: a Lua script that runs `if GET key == myvalue then
    PEXPIRE`. Same guard, for periodic lease renewal.
-4. **Token**: a separate `INCR <key>:fence` after Acquire — gives
-   you a monotonic uint64 per lock name.
+4. **Token**: a separate `INCR <prefix>:<name>:fence` after Acquire — gives you a monotonic uint64 per lock name (shared by all slots in semaphore mode).
 
 ### Crash recovery
 
@@ -114,13 +113,20 @@ var l lock.Locker = locks.AsLocker()
 |---|---|---|
 | `WithTTL(d time.Duration)` | 30s | Lock auto-expiry on Redis. |
 | `WithKeyPrefix(s string)` | `redislock` | Namespace keys: `<prefix>:<name>`. |
+| `WithMaxConcurrent(n int)` | 1 | Semaphore mode: up to `n` holders, one key per slot (`<prefix>:<name>:<slot>`), one shared fence counter. Every caller of a name must pass the same `n`. |
+| `WithLogger`, `WithMetrics`, `WithSpanStarter`, `WithTraceIDExtractor` | off | Observability hooks; a trace ID is appended to the key's value (`<random>\|trace:<id>`). |
+
+The client must implement both `redis.Scripter` and `redis.Cmdable` (`*redis.Client`, `*redis.ClusterClient`). There is no auto-renewal: call `Extend` yourself (pattern 2 below).
 
 ### Errors
 
 | Error | When |
 |---|---|
-| `ErrLocked` | Lock held by another holder. |
+| `ErrLocked` | Lock held by another holder (every slot, in semaphore mode). Also on a second Acquire of a name the same process holds: not reentrant. `AsLocker` returns `lock.ErrLocked` instead. |
 | `ErrLockLost` | Release/Extend found the key no longer holds our value (TTL expired or stolen). |
+| other | Redis errors are wrapped (`redislock: setnx: …`, `redislock: release: …`). `Extend` after `Release` returns a plain error. A Release whose ctx is already cancelled fails without deleting the key, which then stays until its TTL. |
+
+`Token()` is 0 when the `INCR` on the fence key failed after the lock was won. The fence key has no TTL; if Redis loses it (failover before replication, eviction, flush) the sequence restarts at 1.
 
 ## TTL sizing — the central decision
 
@@ -251,10 +257,7 @@ stolen.
 
 ### Monitoring
 
-Add `redislock.WithMetrics(...)` (planned for v0.2) to emit
-acquire/release metrics. Currently you can observe by tracking
-`ErrLockLost` in your application logs — it's a signal that
-either TTL expiry or admin DEL is happening.
+Add `redislock.WithMetrics(...)` (and `WithLogger`, `WithSpanStarter`) to emit acquire/release metrics, logs and spans. Also track `ErrLockLost` in your application logs — it's a signal that either TTL expiry or admin DEL is happening.
 
 ### Why not Redlock?
 

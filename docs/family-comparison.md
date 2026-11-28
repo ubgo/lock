@@ -19,11 +19,11 @@ family fits your situation.
 | **TTL to tune** | optional (`WithStaleAfter`) | none | none | yes | none | yes | yes |
 | **Auto-renewal needed** | no | no | no | yes (long jobs) | no | yes (long jobs; built in: `WithRenewInterval`) | no (auto-keepalive) |
 | **Wait/block** | ❌ non-blocking | ❌ non-blocking | ❌ non-blocking | ❌ non-blocking | ❌ non-blocking | ❌ non-blocking (`SKIP LOCKED`) | ❌ non-blocking (TryLock) |
-| **Reentrant** | ❌ | ❌ | ❌ | ❌ | ✅ (PG native) | ❌ | ❌ |
-| **Fencing tokens** | ✅ per-name sidecar | ✅ per-name sidecar | ✅ per-name atomic | ✅ per-name INCR | ✅ txid at acquire (not stored) | ✅ **per-name, stored in the row** | ✅ **mod_revision (global)** |
+| **Reentrant** | ❌ | ❌ | ❌ | ❌ | ❌ (one session per Acquire) | ❌ | ❌ |
+| **Fencing tokens** | ✅ per-name sidecar | ✅ per-name sidecar | ✅ per-name atomic | ✅ per-name INCR | ✅ txid at acquire (not stored) | ✅ **per-name, stored in the row** | ✅ **etcd revision at acquire (global)** |
 | **Token scope** | per-name | per-name | per-name | per-name | per-Postgres-instance | per-name (per slot in semaphore mode) | **global cluster** |
 | **Token strict monotonic** | ✅ singleton, ⚠️ semaphore | ✅ singleton, ⚠️ semaphore | ✅ | ✅ | ✅ | ✅ (+1 per take, never goes back) | ✅ |
-| **Semaphore (N holders)** | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` | ✅ | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` |
+| **Semaphore (N holders)** | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` |
 | **Sweep / cleanup** | ✅ `Factory.Sweep` | n/a (kernel) | n/a | n/a (TTL) | n/a (session) | n/a (TTL; rows kept to keep the fence) | n/a (lease) |
 | **Operator-readable** | ✅ rich marker fields | ❌ empty file | n/a | `redis-cli GET <key>` | `pg_locks` view | `SELECT` the lease table, `Factory.Inspect` | `etcdctl get <key>` |
 | **TraceID propagation** | ✅ marker debug field | ✅ slog field | n/a | ✅ embedded in SET value | ✅ via `application_name` | ✅ in `owner` column | ✅ in lock key value |
@@ -67,15 +67,11 @@ var l lock.Locker = locks.AsLocker()
 
 The only differences across backends are:
 
-1. **What `<deps>` you pass** — `filelock`/`flock`/`memlock`: nothing.
-   `redislock`: `*redis.Client`. `pglock`: `*pgxpool.Pool`.
-   `pgleaselock`: `*sql.DB`. `etcdlock`:
-   `*clientv3.Client`.
-2. **Which options exist** — `filelock` has the most (`WithStaleAfter`,
-   `WithMaxConcurrent`, observability hooks); `flock` has only
-   `WithDir`; `redislock` has `WithTTL` + `WithKeyPrefix`; etc.
-3. **Backend-specific holder methods** — `redislock.Holder` has
-   `Extend(ctx)`, `etcdlock.Holder.Token()` returns mod_revision, etc.
+1. **What `<deps>` you pass** — `filelock`/`flock`/`memlock`: nothing. `redislock`: a go-redis v9 client (`*redis.Client`, `*redis.ClusterClient`). `pglock`: `*pgxpool.Pool`. `pgleaselock`: `*sql.DB`. `etcdlock`: `*clientv3.Client`.
+2. **Which options exist** — every backend except memlock has `WithMaxConcurrent` and the observability hooks (`WithLogger`, `WithMetrics`, `WithSpanStarter`, `WithTraceIDExtractor`). On top: `filelock` and `flock` have `WithDir`, and filelock adds `WithStaleAfter` / `WithStaleStrategy`; `redislock` has `WithTTL` + `WithKeyPrefix`; `pglock` has `WithKeyOffset`; `pgleaselock` has `WithTTL`, `WithRenewInterval`, `WithTable`, `WithOwner`, `WithClock`; `etcdlock` has `WithTTL` + `WithKeyPrefix`. `memlock` has only `WithMaxConcurrent`.
+3. **Backend-specific holder methods** — `redislock.Holder` and `pgleaselock.Holder` have `Extend(ctx)`; `pgleaselock.Holder` also has `VerifyTx`, `Lost()`, `Err()`; `etcdlock.Holder.Token()` returns the etcd revision, etc.
+4. **`memlock` has no `New` / `Lock` type** and no standalone `WithLock`: only the `Factory` form.
+5. **The error value** — each package's `ErrLocked` is its own; only `AsLocker()` returns `lock.ErrLocked`.
 
 ### Same code, different backends
 
@@ -139,12 +135,12 @@ Read the rows like a checklist. If a row matches your situation, the
 | You already run etcd | maybe | maybe | — | maybe | maybe | maybe | ✅✅ |
 | Strong consistency (CP) required | n/a | n/a | n/a | ❌ | ✅ | ✅ | ✅✅ |
 | Operator inspection of lock state needed | ✅✅ | ❌ | ❌ | ✅ (via redis-cli) | ✅ (via pg_locks) | ✅ (SELECT the table) | ✅ (via etcdctl) |
-| Need fencing tokens NOW | ✅ | ❌ planned | ✅ | ✅ | ⚠️ txid at acquire, not stored | ✅✅ stored, checkable in your tx | ✅✅ globally monotonic |
-| Need semaphore (N holders) | ✅✅ | ❌ planned | ✅ | ❌ planned | ❌ planned | ✅ | ❌ planned |
+| Need fencing tokens NOW | ✅ | ✅ | ✅ | ✅ | ⚠️ txid at acquire, not stored | ✅✅ stored, checkable in your tx | ✅✅ globally monotonic |
+| Need semaphore (N holders) | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Heavy dep tree is a problem | ✅ tiny | ✅ tiny | ✅ tiny | medium | medium | ✅ tiny (no driver) | ❌ ~50 deps |
-| Long-running jobs (hours) | ✅ no TTL needed | ✅ no TTL needed | ✅ | ⚠️ tune TTL + Extend | ✅✅ no TTL needed | ✅ auto-renew, survives reconnects | ⚠️ tune TTL |
+| Long-running jobs (hours) | ✅ no TTL needed | ✅ no TTL needed | ✅ | ⚠️ tune TTL + Extend | ✅✅ no TTL needed | ✅ auto-renew, survives reconnects | ✅ keepalive until Release (TTL bounds crash recovery) |
 | Cron crashes mid-run frequently | ✅ Sweep cleans up | ✅ kernel cleans up | n/a | ✅ TTL expiry | ✅ session releases | ✅ TTL expiry | ✅ lease expires |
-| Tests need to run without infra | flaky on shared CI | flaky on shared CI | ✅✅ drop-in | ❌ needs Redis | ❌ needs Postgres | ❌ needs Postgres | ❌ needs etcd |
+| Tests need to run without infra | flaky on shared CI | flaky on shared CI | ✅✅ drop-in | ⚠️ needs Redis (or miniredis) | ❌ needs Postgres | ❌ needs Postgres | ❌ needs etcd |
 | Pooler in transaction mode / `database/sql` | n/a | n/a | n/a | n/a | ❌ | ✅✅ | n/a |
 | Writes must commit only while the lock is held | ❌ | ❌ | ❌ | ❌ | ❌ | ✅✅ `VerifyTx` | ❌ |
 
@@ -177,9 +173,9 @@ What happens if X fails?
 | Holder OOM | same as SIGKILL | same | n/a | same | same | same | same |
 | Holder GC pauses past TTL | n/a (no TTL by default) | n/a | n/a | **lock lost** (mitigation: Extend + fencing) | n/a | **lock lost**; stale writes refused by `VerifyTx` | **lock lost** if pause > TTL (mitigation: fencing) |
 | Network partition (holder ↔ backend) | n/a | n/a | n/a | TTL expires; both sides may believe they hold | TCP keepalive eventually drops session | TTL expires; the old holder's `VerifyTx`/`Extend` fail once it reconnects | Lease expires; both may believe |
-| Backend primary dies (failover) | n/a | n/a | n/a | **AP — may lose lock state** | new primary is a single-primary topology mismatch | rows survive if replicated synchronously | Raft elects new leader, no loss |
+| Backend primary dies (failover) | n/a | n/a | n/a | **AP — may lose lock state** | advisory locks are not replicated: every lock is gone on the new primary and holders are not told | rows survive if replicated synchronously | Raft elects new leader, no loss |
 | Filesystem read-only / full | acquire fails | acquire fails | n/a | n/a | n/a | n/a | n/a |
-| Database connection pool exhausted | n/a | n/a | n/a | n/a | acquire fails | acquire waits for a free connection (held locks use none) | n/a |
+| Database connection pool exhausted | n/a | n/a | n/a | n/a | acquire waits for a free connection until ctx ends (each held lock pins one) | acquire waits for a free connection (held locks use none) | n/a |
 | Etcd quorum lost | n/a | n/a | n/a | n/a | n/a | n/a | acquire fails |
 
 ## Summary one-liners

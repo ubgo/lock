@@ -27,9 +27,13 @@ type Holder struct {
 	released   atomic.Bool
 }
 
-// Key returns the bigint key Postgres sees for this lock. Useful for
-// operator queries — `SELECT pid FROM pg_locks WHERE locktype =
-// 'advisory' AND objid = <key>` shows who holds it.
+// Key returns the bigint key Postgres sees for this lock. pg_locks
+// splits a bigint advisory key into classid (high 32 bits) and objid
+// (low 32 bits) with objsubid = 1, so find the holder with
+//
+//	SELECT pid FROM pg_locks
+//	WHERE locktype = 'advisory' AND objsubid = 1
+//	  AND ((classid::bigint << 32) | objid::bigint) = <key>
 func (h *Holder) Key() int64 {
 	return h.key
 }
@@ -58,12 +62,24 @@ func (h *Holder) Release() error {
 }
 
 // ReleaseContext threads ctx through the pg_advisory_unlock call.
+//
+// If the unlock statement fails (ctx already cancelled or past its
+// deadline, a network error), the connection is closed instead of
+// being returned to the pool: closing ends the session, and Postgres
+// drops every advisory lock the session held. Returning it to the pool
+// would leave the lock held for as long as that pooled connection
+// lives. The error is still returned.
 func (h *Holder) ReleaseContext(ctx context.Context) error {
 	if !h.released.CompareAndSwap(false, true) {
 		return nil
 	}
 	var ok bool
 	err := h.conn.QueryRow(ctx, "SELECT pg_advisory_unlock($1)", h.key).Scan(&ok)
+	if err != nil {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = h.conn.Conn().Close(closeCtx)
+		cancel()
+	}
 	h.conn.Release()
 
 	if !h.acquiredAt.IsZero() {

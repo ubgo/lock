@@ -102,8 +102,27 @@ func acquireSlot(ctx context.Context, cli *clientv3.Client, name string, cfg con
 	if ttlSecs < 5 {
 		ttlSecs = 5
 	}
-	session, err := concurrency.NewSession(cli, concurrency.WithTTL(ttlSecs), concurrency.WithContext(ctx))
+	// The lease is granted with ctx, so a cancelled or expired ctx
+	// still aborts Acquire. The session's keepalive must not stop when
+	// ctx ends, though: callers commonly acquire with a short request
+	// or timeout context and keep the Holder far longer. A session
+	// built on ctx would stop renewing the lease the moment ctx is
+	// done, and the lock would vanish one TTL later while the Holder
+	// still believes it holds it. The keepalive therefore runs on a
+	// context that is never cancelled; Release (Session.Close) stops it.
+	lease, err := cli.Grant(ctx, int64(ttlSecs))
 	if err != nil {
+		return nil, fmt.Errorf("etcdlock: grant lease: %w", err)
+	}
+	session, err := concurrency.NewSession(cli,
+		concurrency.WithTTL(ttlSecs),
+		concurrency.WithLease(lease.ID),
+		concurrency.WithContext(context.WithoutCancel(ctx)),
+	)
+	if err != nil {
+		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_, _ = cli.Revoke(revokeCtx, lease.ID)
+		cancel()
 		return nil, fmt.Errorf("etcdlock: new session: %w", err)
 	}
 

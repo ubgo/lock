@@ -4,10 +4,11 @@
 //
 // Mechanism: an etcd lease + a uniquely-keyed PUT under a shared
 // prefix. The lease auto-expires after a TTL the client controls;
-// concurrent.Mutex (from etcd's concurrency package) does the
-// queue-and-acquire dance that gives FIFO fairness across processes.
-// We use TryLock for non-blocking semantics so Acquire never waits —
-// matches the family contract.
+// concurrency.Mutex (from etcd's concurrency package) decides the
+// owner. Its blocking Lock queues callers in FIFO order; we use
+// TryLock for non-blocking semantics so Acquire never waits —
+// matches the family contract — which also means there is no queue
+// and no fairness between callers.
 //
 // # When to choose etcdlock vs the rest of the family
 //
@@ -24,18 +25,23 @@
 //
 // Each Acquire grants the holder an etcd lease with a configurable
 // TTL ([WithTTL], default 30s). The etcd client transparently
-// keep-alives the lease while the holder runs, so healthy processes
-// never lose their lock to TTL timeout. If the process crashes (or
+// keep-alives the lease until Release (the keepalive does not stop
+// when the context passed to Acquire ends), so healthy processes
+// connected to etcd never lose their lock to TTL timeout. The Holder
+// is not told if the keepalive fails; use the fencing token where
+// you write. If the process crashes (or
 // is partitioned from etcd long enough), the lease expires and etcd
 // deletes the holder's key automatically — the next Acquire wins.
 //
-// # Fencing tokens — etcd's mod_revision
+// # Fencing tokens — the etcd revision
 //
 // etcd's strong consistency gives us a free monotonic fencing token:
-// the mod_revision of the holder's key. Token() returns it as
-// uint64. mod_revision is monotonic across the entire etcd cluster
-// (not just this lock's name) so it's a globally-ordered fence —
-// stronger than redislock's per-name INCR.
+// the cluster revision at which the lock was won (the revision in the
+// header of the TryLock response, which is the create revision of the
+// holder's key). Token() returns it as uint64. etcd revisions are
+// monotonic across the entire etcd cluster (not just this lock's
+// name) so it's a globally-ordered fence — stronger than redislock's
+// per-name INCR.
 //
 // # Two ways to use it
 //

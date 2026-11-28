@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Doc comments: references to a `MISSION` document that is not in this repository now point to `docs/`; `flock` and `Sweep` are no longer called planned; Sweep is not logged or traced.
+
+## [v0.1.1] - 2026-11-28
+
+### Changed
+
+- Requires `github.com/ubgo/lock` v0.1.1: the module proxy's copy of the root module at v0.1.0 lacks the observability types this module uses, so it did not build outside this repository. No code changes.
+
+In this repository the module was first tagged `filelock/v0.1.0` (2026-05-04). The v0.1.0 – v0.2.1 entries below are its history from before it moved here and do not match the tags of this repository.
+
+
 ## [v0.2.1] - 2026-05-04
 
 ### Changed

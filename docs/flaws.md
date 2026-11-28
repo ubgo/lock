@@ -33,9 +33,9 @@ Backend-specific features (fencing tokens, semaphore mode, sweep,
 TraceID propagation) are NOT on the interface. Code written
 against `lock.Locker` can `Acquire`/`Release` only. To use
 fencing or semaphore, you need the concrete `*<backend>.Factory`.
-This is intentional — see the design rationale in
-[`comparison.md`](./comparison.md) — but it means polymorphic
-consumers must give up the rich features.
+This is intentional — see the design rationale in [`comparison.md`](./comparison.md) — but it means polymorphic consumers must give up the rich features.
+
+Two more things the interface hides. The concrete methods return `<backend>.ErrLocked`, not `lock.ErrLocked`; only the `AsLocker()` adapter translates, so `errors.Is(err, lock.ErrLocked)` on a direct `Factory.Acquire` error is false. And `lock.Holder.Release()` takes no context: the network backends' adapters release with the context that was passed to `Acquire`, so if that context has ended by release time, redislock and pgleaselock fail to release (the lock stays until its TTL), pglock closes the connection to drop the lock, and etcdlock still revokes its lease.
 
 ### 4. The interface module's tag scheme is unusual
 
@@ -80,8 +80,11 @@ This is rare but possible. Mitigation: set
 Beginners read it as "max runtime for this job." It's not — it's
 "how long after the holder appears dead can the next acquire
 take over." If you set it shorter than your job's healthy
-runtime under `StaleStrategyTimeOnly`, you get parallel
-execution. See the foot-gun walkthrough in MISSION §4.9.
+runtime under `StaleStrategyTimeOnly`, you get parallel execution. See the foot-gun walkthrough in [`design/crash-recovery.md`](./design/crash-recovery.md#foot-gun-withstaleafter-is-not-a-runtime-cap).
+
+### Release does not check who owns the marker
+
+`Holder.Release` deletes the marker file without reading it. If a wrongly sized stale window let another process take the marker over while you were still running, your `Release` deletes *its* marker, and a third process can then acquire while it still runs. Two processes that decide at the same moment that a marker is stale can also both take it over (each renames its own marker into place). Size `WithStaleAfter` well above the longest healthy run, or prefer the PID strategies on one host.
 
 ### Semaphore mode requires the `n` to agree across callers
 
@@ -107,29 +110,17 @@ but may silently fall back to local-only on older kernels or
 non-Linux NFS clients. Don't rely on `flock` for cross-host
 coordination. Use a distributed backend.
 
-### Linux flock is per-fd; BSD/macOS is per-process
+### Lock files stay on disk
 
-This is a kernel-level difference, not a `ubgo/flock` issue, but
-it affects you: on Linux, two open file descriptors in the same
-process can independently lock the same file. On BSD/macOS, it's
-per-process. We don't paper over the difference — if you're
-locking from multiple goroutines in the same process, use
-`sync.Mutex` for that, then `flock` for cross-process.
+`Release` closes the descriptor and keeps the empty `<name>.lock` file (plus `<name>.<slot>.lock` per semaphore slot and a `<name>.fence` sidecar). Deleting the file would break mutual exclusion: one process could lock the old, unlinked file while another creates and locks a new one at the same path. flock v0.1.1 and earlier deleted it in `Release` and could let two holders in at once under contention. Do not delete lock files of names that are in use.
 
-### Holder.Release races the kernel cleanup
+### Fencing tokens are best-effort in semaphore mode
 
-If your process exits abruptly between `Release()`'s `os.Remove`
-and `Close()`, the marker file may remain on disk briefly. The
-kernel still releases the lock; the file is cosmetic. `Sweep`
-isn't a feature of `flock` because there's no real benefit
-(the lock isn't held; just the empty file lingers).
+As in filelock, slot holders bump one per-name sidecar counter without a lock between them, so two of them can get the same token. In singleton mode the bump happens while the lock is held and tokens strictly rise. The counter lives on the local filesystem only.
 
-### Windows LockFileEx semantics differ subtly
+### Locks belong to the open file, on every platform
 
-LockFileEx with EXCLUSIVE_LOCK is per-handle, not per-process.
-Two handles in the same Windows process to the same file CAN
-conflict (matches Linux flock behaviour, not BSD). Documented;
-not a bug.
+`flock(2)` locks belong to the open file description on Linux, macOS and the BSDs, and `LockFileEx` locks to the handle on Windows. Every Acquire opens the file again, so two Acquires in one process conflict like two processes (flock is not reentrant). A Unix child that inherits the descriptor shares the lock.
 
 ## redislock
 
@@ -153,6 +144,10 @@ For workloads where this matters, use `etcdlock` instead. For
 cron-singleton and queue dedup workloads (where occasional double
 runs are acceptable, idempotent, or rare), `redislock` is fine.
 
+### The fence counter can reset
+
+Tokens come from `INCR <prefix>:<name>:fence`, a key with no TTL. If Redis loses it (failover before replication, eviction under `maxmemory`, a flush), the next token is 1 again and a downstream "reject token < highest" check refuses the new holder's writes until the counter catches up (or accepts stale ones if the consumer also lost its state). If the `INCR` fails, `Token()` is 0.
+
 ### Lua-guarded Release still has a tiny window
 
 The Lua script runs `GET key; if value matches, DEL key`.
@@ -171,18 +166,6 @@ genuinely need quorum-correct distributed locking, use
 
 ## pglock
 
-### Reentrancy is the family-wide exception
-
-Postgres advisory locks are reentrant; same session can `Acquire`
-the same key twice and the lock counter increments. Other
-backends in the family are NOT reentrant. Code that depends on
-reentrancy will silently break when ported to flock/redislock/etcdlock.
-
-If you write code against `lock.Locker`, you're in
-non-reentrant land — `Acquire` while holding returns `ErrLocked`
-on every backend EXCEPT pglock. Don't rely on reentrancy if
-you might swap backends.
-
 ### One connection per held lock
 
 Each `Holder` keeps a connection out of the pool for the
@@ -195,9 +178,7 @@ Tune `pgxpool.Config.MaxConns` accordingly.
 
 This is a feature (crash safety), but it's also a footgun: a
 network hiccup that triggers a pool reconnect quietly drops the
-lock. Your code keeps running, thinking it holds the lock,
-until the next `Holder.Release` runs and (correctly) reports
-no-op. If you depend on the lock for correctness during the
+lock. Your code keeps running, thinking it holds the lock, until the next `Holder.Release` runs and returns an error. If you depend on the lock for correctness during the
 work, check a fence where you write: `pgleaselock` stores one per
 name and checks it inside your transaction (`VerifyTx`), or use
 mod_revision-style protection from the consumer end.
@@ -228,11 +209,9 @@ it runs on pgx's own pool, so an application on `database/sql`
 cannot share its pool or transaction with it. `pgleaselock` is the
 row-based alternative for those cases.
 
-### No semaphore mode
+### Semaphore slots are adjacent keys
 
-`pg_advisory_lock` is binary — held or not. To get N-holders,
-you'd need a custom table with row-level locks. Not currently
-shipped.
+`WithMaxConcurrent(n)` takes one advisory lock per slot on keys `k+0 … k+n-1` (each on its own connection). `n` is not stored: every caller of a name must pass the same `n`. The extra keys can in theory collide with another name's key or another `pg_advisory_lock` user; namespace with `WithKeyOffset`.
 
 ## pgleaselock
 
@@ -264,8 +243,7 @@ Mixing an injected clock with the database clock breaks expiry.
 
 ### Not reentrant
 
-Acquiring a held name again returns `ErrLocked`, in the same
-process too — unlike `pglock`.
+Acquiring a held name again returns `ErrLocked`, in the same process too (as with every backend).
 
 ## etcdlock
 
@@ -293,18 +271,17 @@ identical to the redislock case but with stronger guarantees
 during the partition (Raft prevents a flapping primary from
 losing your lock as long as you're connected).
 
-`Holder.Token()` (mod_revision) is the defense. The downstream
+`Holder.Token()` (the etcd revision at acquire) is the defense. The downstream
 consumer rejects writes with `token < highest seen` —
 including writes from a partitioned-and-recovered holder.
 
-### FIFO fairness can cause head-of-line blocking
+### No fairness
 
-`concurrency.Mutex` queues waiters in FIFO order under
-`Lock(ctx)`. We use `TryLock` to preserve non-blocking
-semantics, but if a downstream consumer of `*etcdlock.Holder`
-ever calls `mutex.Lock(ctx)` directly (we don't expose
-`mutex` publicly, so this isn't currently a hazard, but
-future API additions might), beware.
+`concurrency.Mutex` queues waiters in FIFO order only under the blocking `Lock(ctx)`. etcdlock uses `TryLock`, which gives up at once (and removes its key) when someone else holds the lock, so there is no queue and no fairness between callers.
+
+### The Holder is not told when its lease is lost
+
+The session keeps the lease alive until `Release`, even after the context passed to `Acquire` has ended. If the keepalive stops for good (partition longer than the TTL, lease revoked), etcd deletes the key and the Holder keeps no signal of it. Use the fencing token where you write.
 
 ### Lock keys persist on TTL-style cleanup
 
@@ -343,7 +320,7 @@ but it means memlock is genuinely useless if you wanted
 
 ### Token sequence resets per Factory
 
-A new `memlock.NewFactory()` starts the fence counter at zero.
+A new `memlock.NewFactory()` starts the token sequence again (the first token is 1).
 Cross-test isolation is built in (each test gets a fresh
 factory), but it means memlock can't validate downstream
 consumers that rely on monotonicity across long sessions.
@@ -353,15 +330,7 @@ consumers that rely on monotonicity across long sessions.
 ### gocron's Locker interface is leaky
 
 gocron's `Locker.Lock` / `Lock.Unlock` shape doesn't match
-`lock.Locker` exactly — gocron threads ctx through Unlock too.
-We adapt by ignoring Unlock's ctx (Release in our backends
-isn't ctx-aware in the locker.Holder interface). For local
-backends (filelock, flock, memlock) this is fine. For
-distributed backends (redislock, pglock, etcdlock) the
-release call IS doing network I/O, so a context with deadline
-would be useful. Currently the adapter uses `context.Background()`
-for cleanup. If you need cleanup-with-deadline, hold the concrete
-`*<backend>.Factory` and call `WithLock` directly.
+`lock.Locker` exactly — gocron threads ctx through Unlock too. We adapt by ignoring Unlock's ctx (`lock.Holder.Release` takes none). For local backends (filelock, flock, memlock) this is fine. For distributed backends (redislock, pglock, pgleaselock, etcdlock) the release call does network I/O with the context the backend's `AsLocker` adapter captured at Acquire, i.e. the ctx gocron passed to `Lock`; if that context has ended by the time the job finishes, the release can fail (see "The `lock.Locker` interface is a lowest-common-denominator" above). If you need cleanup with your own deadline, hold the concrete `*<backend>.Factory` and call `WithLock` directly.
 
 ### gocron's "lock per job by name" pattern locks named jobs only
 
@@ -380,7 +349,7 @@ is an opt-in subpath, not in any core backend's go.mod.
 
 ## Fundamental issue across distributed backends: clock skew
 
-`redislock` and `etcdlock` rely on TTL for crash recovery.
+`redislock`, `pgleaselock` and `etcdlock` rely on TTL for crash recovery. `pgleaselock` reads one clock (the database's) for every client, so application hosts' skew does not matter; the database server's clock does.
 TTL is expressed in seconds the server measures. If the
 server's clock skews backward, locks expire later than expected;
 forward, earlier. Etcd uses Raft-leader-time, which is more

@@ -1,8 +1,7 @@
 # etcdlock — guide
 
 > etcd-backed distributed advisory lock with Raft-strong
-> consistency. Lease-based crash safety, mod_revision fencing
-> tokens, FIFO fairness via etcd's `concurrency.Mutex`.
+> consistency. Lease-based crash safety and globally monotonic fencing tokens (the etcd revision), on etcd's `concurrency.Mutex`.
 
 ## When to use etcdlock
 
@@ -12,13 +11,7 @@
   rather an Acquire fail clean than risk two holders.
 - You **already run etcd** (e.g. Kubernetes etcd, service
   discovery, leader election).
-- You want **globally-monotonic fencing tokens** — etcd's
-  `mod_revision` is monotonic across the entire cluster, not
-  just per-name.
-- You want FIFO fairness — etcd's `concurrency.Mutex` queues
-  waiters in insertion order (we use TryLock to preserve
-  non-blocking semantics, but the underlying primitive supports
-  it).
+- You want **globally-monotonic fencing tokens** — etcd's revision is monotonic across the entire cluster, not just per-name.
 
 **Don't pick etcdlock when:**
 
@@ -66,31 +59,29 @@ func main() {
 
 Built on top of `go.etcd.io/etcd/client/v3/concurrency`:
 
-1. **Acquire** creates a new etcd Session (= lease + auto-keepalive
-   goroutine) with the configured TTL.
+1. **Acquire** grants a lease with the configured TTL (using the Acquire ctx) and starts an etcd Session on it (auto-keepalive goroutine). The keepalive runs until `Release`, not until the Acquire ctx ends.
 2. Constructs a `concurrency.Mutex` over a per-name prefix.
 3. Calls `Mutex.TryLock(ctx)` — non-blocking; returns
    `concurrency.ErrLocked` if somebody else owns the prefix.
 4. Translates that into the family's `etcdlock.ErrLocked`.
-5. Captures the response's `mod_revision` as the fencing token.
+5. Captures the revision in the TryLock response header (the create revision of the holder's key) as the fencing token. With a trace ID configured, the key's value is then set to `trace:<id>`.
 
-The session's lease is **auto-keep-alived** by the etcd client
-while the holder lives. Healthy holders never lose the lock.
+Acquire is not reentrant: a second Acquire of a held name, from the same process too, gets a new session and returns `ErrLocked`. `TryLock` does not queue, so there is no fairness between callers.
+
+The session's lease is **auto-keep-alived** by the etcd client until `Release` (even after the Acquire ctx has ended). Healthy holders that can reach etcd never lose the lock; the Holder is not told if the keepalive stops for good.
 If the holder process crashes (or partitions away from etcd
 long enough), the lease expires after the TTL and etcd deletes
 the key automatically — the next Acquire wins.
 
-### mod_revision as fencing token
+### The etcd revision as fencing token
 
-etcd's `mod_revision` is the global revision number of the
-write that created your lock key. **Monotonic across the entire
+The token is the global revision number of the write that created your lock key (the header revision of the TryLock response). **Monotonic across the entire
 etcd cluster** — not just per-name. This is a stronger fencing
 guarantee than per-name INCR (Redis) or per-marker counter
 (filelock).
 
 Use case: if you have multiple lock names whose downstream
-writes need to be totally ordered, etcdlock's mod_revision
-gives you that ordering for free.
+writes need to be totally ordered, etcdlock's revision gives you that ordering for free.
 
 ## API reference
 
@@ -112,7 +103,7 @@ err := locks.WithLock(ctx, "name", func(ctx context.Context) error {
 // Holder methods
 holder.Release()                // Unlock + close session
 holder.ReleaseContext(ctx)      // With explicit ctx
-token := holder.Token()         // mod_revision (uint64, globally monotonic)
+token := holder.Token()         // etcd revision at acquire (uint64, globally monotonic)
 key := holder.Key()             // Underlying etcd key
 
 // Backend-agnostic
@@ -123,8 +114,10 @@ var l lock.Locker = locks.AsLocker()
 
 | Option | Default | Purpose |
 |---|---|---|
-| `WithTTL(d time.Duration)` | 30s (min 5s) | Lease TTL. Auto-keep-alived during healthy operation. |
-| `WithKeyPrefix(s string)` | `/ubgo/etcdlock` | Namespace etcd keys. |
+| `WithTTL(d time.Duration)` | 30s (values below 5s are raised to 5s) | Lease TTL, in whole seconds. Auto-keep-alived until Release. |
+| `WithKeyPrefix(s string)` | `/ubgo/etcdlock` | Namespace etcd keys (`<prefix>/<name>/<lease-id>`). |
+| `WithMaxConcurrent(n int)` | 1 | Semaphore mode: up to `n` holders, one mutex prefix per slot (`<prefix>/<name>/<slot>/`). Every caller of a name must pass the same `n`. |
+| `WithLogger`, `WithMetrics`, `WithSpanStarter`, `WithTraceIDExtractor` | off | Observability hooks; a trace ID becomes the lock key's value (`trace:<id>`). |
 
 ## Use cases
 
@@ -219,7 +212,7 @@ redislock case but **stronger guarantees during the partition**:
 Raft prevents a flapping primary from losing your lock as long
 as you're connected to a majority.
 
-`Holder.Token()` (mod_revision) is the defense. The downstream
+`Holder.Token()` (the etcd revision) is the defense. The downstream
 consumer rejects writes with `token < highest seen` — including
 writes from a partitioned-and-recovered holder.
 
@@ -241,8 +234,8 @@ full list. Highlights:
   partitions can outlast TTL).
 - **Network partitions can cause `ErrLockLost`-like situations** —
   defense is fencing tokens (which etcdlock has built-in).
-- **Lock keys persist on TTL cleanup but mod_revision keeps
-  growing globally** — fencing remains correct across crashes.
+- **Lock keys go away on TTL cleanup but the revision keeps growing globally** — fencing remains correct across crashes.
+- **No fairness**: `TryLock` does not queue.
 - **Etcd cluster operations matter** — running etcd well is its
   own discipline. Don't add this lib if you don't already run
   etcd.

@@ -15,8 +15,8 @@ import (
 // [Factory.Acquire] / [Factory.WithLock] directly.
 //
 // Per-call options cannot be passed through the [lock.Locker]
-// interface (it has no opts argument by design — see RFC in the
-// ubgo/locker module). To use per-call options, hold on to the
+// interface (it has no opts argument by design — see the root
+// github.com/ubgo/lock package). To use per-call options, hold on to the
 // concrete *Factory and call its methods.
 func (f *Factory) AsLocker() lock.Locker {
 	return factoryAdapter{f: f}

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ubgo/lock"
 	"github.com/ubgo/lock/flock"
@@ -334,5 +335,47 @@ func TestRepeatedAcquireRelease(t *testing.T) {
 	}
 	if ok.Load() != N {
 		t.Fatalf("only %d/%d cycles succeeded", ok.Load(), N)
+	}
+}
+
+// Regression: Release used to delete the lock file after closing it.
+// A goroutine that opened the file just before the delete then locked
+// the unlinked inode while the next caller created a fresh file at the
+// same path and locked that too, so several holders ran at once. Each
+// goroutine uses its own Factory and holds the lock briefly so other
+// goroutines open the file while it is held.
+func TestReleaseKeepsMutualExclusion(t *testing.T) {
+	dir := t.TempDir()
+	var inside, maxSeen atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f := flock.NewFactory(flock.WithDir(dir))
+			for range 1500 {
+				h, err := f.Acquire(context.Background(), "exclusive")
+				if err != nil {
+					continue
+				}
+				n := inside.Add(1)
+				for {
+					m := maxSeen.Load()
+					if n <= m || maxSeen.CompareAndSwap(m, n) {
+						break
+					}
+				}
+				time.Sleep(20 * time.Microsecond)
+				inside.Add(-1)
+				_ = h.Release()
+			}
+		}()
+	}
+	wg.Wait()
+	if got := maxSeen.Load(); got > 1 {
+		t.Fatalf("mutual exclusion broken: %d holders at once", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "exclusive.lock")); err != nil {
+		t.Fatalf("lock file should stay after Release: %v", err)
 	}
 }

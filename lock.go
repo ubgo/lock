@@ -1,7 +1,7 @@
 // Package lock is the shared interface for the ubgo/lock family — a
 // suite of named-mutex implementations spanning single-host
-// (filelock, flock) and distributed (redislock, pglock, etcdlock)
-// backends.
+// (filelock, flock), distributed (redislock, pglock, pgleaselock,
+// etcdlock) and in-memory test (memlock) backends.
 //
 // Each concrete backend lives at its own subpath under
 // github.com/ubgo/lock/<name>, and ships a typed Factory with the
@@ -14,7 +14,7 @@
 //
 //	import "github.com/ubgo/lock/filelock"
 //	locks := filelock.NewFactory(filelock.WithDir("/tmp"))
-//	locks.WithLock(ctx, "job", fn, filelock.WithStaleAfter(5*time.Minute))
+//	err := locks.WithLock(ctx, "job", fn, filelock.WithStaleAfter(5*time.Minute))
 //
 // # Polymorphic use (library authors)
 //
@@ -76,10 +76,13 @@ type Holder interface {
 }
 
 // ErrLocked is the canonical sentinel returned when a lock is held
-// by someone else. Every backend in the family returns this exact
-// value (compare via errors.Is). Mirroring the same sentinel across
-// backends lets polymorphic consumers branch without per-backend
-// type switches:
+// by someone else. Every backend's AsLocker adapter translates its own
+// sentinel into this exact value (compare via errors.Is), so
+// polymorphic consumers branch without per-backend type switches.
+// The concrete Factory / Lock methods of each backend return that
+// backend's own ErrLocked instead (filelock.ErrLocked,
+// redislock.ErrLocked, …; pgleaselock wraps its sentinel in a
+// *LeaseError), which does not match lock.ErrLocked:
 //
 //	h, err := locks.Acquire(ctx, "job")
 //	if errors.Is(err, lock.ErrLocked) {

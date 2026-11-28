@@ -12,19 +12,15 @@
 - You're locking on a single host.
 - Crash safety matters and you want it kernel-guaranteed without
   any markers, TTLs, or Sweeps to manage.
-- You want the smallest API surface in the family — fewer features
-  to learn and configure.
-- You don't need operator-readable markers, semaphore mode, or
-  fencing tokens.
+- You want a small API surface — fewer options to learn and configure.
+- You don't need operator-readable markers.
 
 **Don't pick flock when:**
 
 - Multiple hosts need coordination — flock on NFS is unreliable.
 - You want to inspect a `.lock` file and see who holds it (use
   `filelock` instead — its markers carry full identity info).
-- You need semaphore mode (N parallel holders) — use `filelock`.
-- You need fencing tokens — use `filelock`, `redislock`, or
-  `etcdlock`.
+- You need a fencing token another host or transaction can check — flock's token lives in a local sidecar file; use `pgleaselock` or `etcdlock`.
 
 ## Quickstart
 
@@ -70,18 +66,15 @@ This is the killer feature — no marker file body to parse, no PID
 probe, no TTL, no Sweep, no operator pages when a cron crashes
 mid-run.
 
-### Implementation detail: per-fd vs per-process
+### Implementation detail: the lock belongs to the open file
 
-- **Linux** — flock(2) is per-fd. Two open descriptors in the same
-  process can independently lock the same file (rare, but valid).
-- **BSD / macOS** — flock(2) is per-process; two fds in the same
-  process see each other.
-- **Windows** — LockFileEx with EXCLUSIVE_LOCK is per-handle, like
-  Linux.
+On Linux, macOS and the BSDs, `flock(2)` locks belong to the open file description, and on Windows `LockFileEx` locks belong to the handle. Every `Acquire` opens the file anew, so two `Acquire` calls for the same name in one process conflict exactly like two processes: the second returns `ErrLocked`. flock is not reentrant. (POSIX `fcntl` locks, which are per-process, are a different mechanism and are not used here.)
 
-We don't paper over the difference. If you're locking from
-multiple goroutines in the same process, use `sync.Mutex` for
-that — `flock` is for cross-process coordination.
+A child process started with an inherited descriptor shares the lock (Unix `fork`); Go's `os/exec` does not pass descriptors other than stdin/stdout/stderr unless you add them to `ExtraFiles`.
+
+### Lock files stay after Release
+
+`Release` closes the descriptor (the kernel drops the lock) and leaves the empty lock file in place. Deleting it would break mutual exclusion: a process that opened the file just before the delete would lock the old, now nameless file, while the next caller creates a new file at the same path and locks that one too. Expect one empty `<name>.lock` per name (and `<name>.<slot>.lock` per slot) plus a `<name>.fence` sidecar in the directory.
 
 ## API reference
 
@@ -100,6 +93,11 @@ err := locks.WithLock(ctx, "name", func(ctx context.Context) error {
     return doWork(ctx)
 })
 
+// Holder methods
+holder.Release()       // Idempotent; closes the descriptor, keeps the file
+holder.Path() string   // Lock file path
+holder.Token() uint64  // Fencing token (per-name sidecar <dir>/<name>.fence)
+
 // Backend-agnostic
 var l lock.Locker = locks.AsLocker()
 ```
@@ -108,10 +106,15 @@ var l lock.Locker = locks.AsLocker()
 
 | Option | Default | Purpose |
 |---|---|---|
-| `WithDir(dir string)` | `os.TempDir()` | Where lock files live. |
+| `WithDir(dir string)` | `os.TempDir()` | Where lock files live (created with `MkdirAll`). |
+| `WithMaxConcurrent(n int)` | 1 | Semaphore mode: up to `n` holders, one lock file per slot (`<name>.<slot>.lock`). Every caller of a name must pass the same `n`. |
+| `WithLogger`, `WithMetrics`, `WithSpanStarter`, `WithTraceIDExtractor` | off | Observability hooks. The trace ID only reaches log lines: there is no marker body to store it in. |
 
-That's it. Compared to filelock's ~10 options, flock has 1. The
-kernel handles everything else.
+There is no TTL and no stale window: the kernel handles crash recovery.
+
+### Fencing tokens
+
+`Holder.Token()` reads, increments and rewrites the per-name sidecar `<dir>/<name>.fence` after the lock is taken. In singleton mode the increment happens while the lock is held, so tokens strictly rise. In semaphore mode several slot holders can bump the same counter at once and two of them can get the same token. A token of 0 means the sidecar could not be written. The token is local to the host's filesystem.
 
 ## Use cases
 
@@ -175,15 +178,9 @@ mybinary 12345  root   3uW  REG  /var/run/job.lock
 
 The `W` in FD type means "exclusive lock held."
 
-### Lock file lingers after Release
+### Lock files are kept
 
-Holder.Release does:
-
-1. Close the file descriptor (kernel releases the lock).
-2. Try `os.Remove` the file (cosmetic — the lock is already gone).
-
-If between steps 1 and 2 your process is killed, the file may
-linger. Cosmetic only — next Acquire creates / opens it fresh.
+`Holder.Release` only closes the descriptor; the empty lock file stays (see "Lock files stay after Release" above). Do not delete lock files of names that may still be in use. Removing them while no process runs is harmless.
 
 ### NFS — don't
 
@@ -201,12 +198,11 @@ network filesystems. Use `redislock`, `pglock`, or `etcdlock`.
 | Crash recovery | Kernel — instant | PID probe + Sweep |
 | Stale-marker risk | None | Visible until reclaimed |
 | Operator visibility | empty file | Rich PID/host/strategy/etc. |
-| Semaphore | Planned | ✅ |
-| Fencing tokens | Planned | ✅ |
-| API surface | Minimal | Rich |
+| Semaphore | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` |
+| Fencing tokens | ✅ per-name sidecar | ✅ per-name sidecar |
+| API surface | Small | Rich (stale strategies, Sweep) |
 
-**Pick flock for** zero-fuss single-host crash safety. **Pick
-filelock for** operator-readable markers, semaphore mode, fencing.
+**Pick flock for** zero-fuss single-host crash safety. **Pick filelock for** operator-readable markers and control over stale detection.
 
 ## Flaws
 
@@ -214,11 +210,9 @@ See [`docs/flaws.md` §flock](../flaws.md#flock) for the full
 list. Highlights:
 
 - **NFS support is platform-dependent** — don't trust it.
-- **Per-fd vs per-process semantics differ across Unix flavours.**
-- **Holder.Release races the kernel cleanup** for the file
-  removal (cosmetic only).
-- **No fencing, no semaphore, no metadata** — by design; use
-  filelock if you need any of those.
+- **Lock files are kept** after Release (deleting them would break mutual exclusion).
+- **Fencing tokens may repeat in semaphore mode**, and are local to the host.
+- **No metadata** — use filelock if you need to see who holds a lock.
 
 ## Migration
 

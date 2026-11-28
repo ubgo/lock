@@ -389,9 +389,12 @@ $ redis-cli TTL myservice:import-orders
 For pglock:
 
 ```sql
-SELECT pid, granted, objid
+-- pg_locks splits a bigint advisory key into classid (high 32 bits)
+-- and objid (low 32 bits), with objsubid = 1.
+SELECT pid, granted
 FROM pg_locks
-WHERE locktype = 'advisory' AND objid = $1; -- holder.Key()
+WHERE locktype = 'advisory' AND objsubid = 1
+  AND ((classid::bigint << 32) | objid::bigint) = $1; -- holder.Key()
 ```
 
 For etcdlock:

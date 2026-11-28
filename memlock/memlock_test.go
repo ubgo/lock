@@ -158,3 +158,26 @@ func TestReleaseIdempotent(t *testing.T) {
 		t.Fatalf("second Release: %v", err)
 	}
 }
+
+// Regression: NewFactory used to discard its options, so a semaphore
+// set on the factory (the way the other backends are usually
+// configured) was silently a singleton.
+func TestFactoryLevelMaxConcurrent(t *testing.T) {
+	f := memlock.NewFactory(memlock.WithMaxConcurrent(2))
+	h1, err := f.Acquire(context.Background(), "pool")
+	if err != nil {
+		t.Fatalf("first Acquire: %v", err)
+	}
+	h2, err := f.Acquire(context.Background(), "pool")
+	if err != nil {
+		t.Fatalf("second Acquire with factory n=2: %v", err)
+	}
+	if _, err := f.Acquire(context.Background(), "pool"); !errors.Is(err, memlock.ErrLocked) {
+		t.Fatalf("third Acquire = %v, want ErrLocked", err)
+	}
+	if _, err := f.Acquire(context.Background(), "pool", memlock.WithMaxConcurrent(3)); err != nil {
+		t.Fatalf("per-call n=3 should override the factory default: %v", err)
+	}
+	_ = h1.Release()
+	_ = h2.Release()
+}

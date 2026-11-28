@@ -39,8 +39,9 @@ type MetricsRecorder interface {
 }
 
 // SpanStarter is the integration point for tracing backends. It is
-// invoked at the start of every Acquire / Release / Sweep, and the
-// returned func is called when the operation completes. Designed to
+// invoked at the start of every Acquire (and pgleaselock's
+// AcquireAll), and the returned func is called when the operation
+// completes. Release and filelock's Sweep do not start spans. Designed to
 // match the OpenTelemetry Tracer.Start shape so a one-line adapter
 // can wire it up without dragging the otel module into core.
 //
@@ -57,8 +58,10 @@ type MetricsRecorder interface {
 type SpanStarter func(ctx context.Context, operation string) (context.Context, func(err error))
 
 // TraceIDExtractor pulls a trace ID out of a context for inclusion
-// in lock state — backends that store identifying info (filelock
-// markers, redislock holder values, etc.) record the TraceID so
-// operators reading lock state can jump to the originating trace.
+// in lock state — backends that store identifying info record the
+// TraceID so operators reading lock state can jump to the originating
+// trace: filelock's marker, redislock's key value, pglock's
+// application_name, pgleaselock's owner column, etcdlock's key value.
+// flock has nowhere to store it and only adds it to its log lines.
 // Default: returns "" (no trace ID embedded).
 type TraceIDExtractor func(ctx context.Context) string

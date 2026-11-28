@@ -16,18 +16,18 @@ Columns are libraries; rows are features. ✅ = fully supported;
 | Marker-file backend | ✅ filelock | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Kernel-fenced flock | ✅ flock | ✅ | ❌ | ❌ | ❌ | ❌ |
 | Redis backend | ✅ redislock | ❌ | ✅ | ✅ (Redlock) | ❌ | ❌ |
-| Postgres backend | ✅ pglock | ❌ | ❌ | ❌ | ✅ | ❌ |
+| Postgres backend | ✅ pglock (advisory), pgleaselock (lease row) | ❌ | ❌ | ❌ | ✅ | ❌ |
 | etcd backend | ✅ etcdlock | ❌ | ❌ | ❌ | ❌ | ✅ |
 | **Shared interface across backends** | ✅ `lock.Locker` | ❌ | ❌ | ❌ | ❌ | ❌ |
 | **In-memory test backend** | ✅ memlock | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Non-blocking acquire (`ErrLocked`) | ✅ everywhere | 🟡 (TryLock) | ✅ | ✅ | 🟡 | ✅ TryLock |
 | Context support | ✅ everywhere | 🟡 | ✅ | ✅ | ✅ | ✅ |
 | Crash recovery | ✅ each backend native | ✅ kernel | TTL | TTL | session | lease |
-| Fencing tokens | ✅ filelock, redislock, etcdlock | ❌ | ❌ | ❌ | ❌ | ✅ mod_revision |
+| Fencing tokens | ✅ every backend (pglock: txid, not stored; pgleaselock: stored, checkable in your tx) | ❌ | ❌ | ❌ | ❌ | ✅ revision |
 | Stale-marker sweep | ✅ filelock | ❌ | n/a | n/a | n/a | n/a |
-| Semaphore (N holders) | ✅ filelock | ❌ | ❌ | ❌ | ❌ | ❌ |
-| TraceID propagation in markers | ✅ filelock | ❌ | ❌ | ❌ | ❌ | ❌ |
-| slog hooks | ✅ filelock | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Semaphore (N holders) | ✅ every backend (`WithMaxConcurrent`) | ❌ | ❌ | ❌ | ❌ | ❌ |
+| TraceID propagation into lock state | ✅ filelock, redislock, pglock, pgleaselock, etcdlock | ❌ | ❌ | ❌ | ❌ | ❌ |
+| slog / metrics / span hooks | ✅ every backend except memlock | ❌ | ❌ | ❌ | ❌ | ❌ |
 | gocron adapter | ✅ contrib/gocronlock | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Cross-platform (linux/macOS/win) | ✅ filelock, flock, memlock | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Apache-2.0 | ✅ | ✅ Apache-2.0 | MIT | Apache-2.0 | MIT | Apache-2.0 |
@@ -49,11 +49,7 @@ Columns are libraries; rows are features. ✅ = fully supported;
 
 ### 1. `ErrLocked` is the same sentinel everywhere
 
-Every backend translates its native "already held" error into the
-same `lock.ErrLocked` (or its package-local `<backend>.ErrLocked`,
-which `errors.Is` against `lock.ErrLocked` via the AsLocker adapter).
-You write `errors.Is(err, lock.ErrLocked)` once and it works
-against any backend.
+Every backend's `AsLocker()` adapter translates its native "already held" error into the same `lock.ErrLocked`. Code written against `lock.Locker` writes `errors.Is(err, lock.ErrLocked)` once and it works against any backend. The concrete `Factory` / `Lock` methods return the package-local `<backend>.ErrLocked` (pgleaselock wraps it in a `*LeaseError`), which is a different value: check that one when you call a backend directly.
 
 ### 2. Lua-guarded Redis release
 
@@ -72,9 +68,7 @@ libraries get this right too.
 
 ### 4. etcd `mod_revision` as fencing token
 
-etcd's `concurrency.Mutex` sets the lock key's `mod_revision` —
-which is monotonic across the whole cluster, not per-name. We
-expose it as `Holder.Token() uint64`. A stronger fence than
+etcd's `concurrency.Mutex` returns the cluster revision at which the lock key was written (its create revision) — which is monotonic across the whole cluster, not per-name. We expose it as `Holder.Token() uint64`. A stronger fence than
 per-name INCR.
 
 ### 5. Marker file with PID + start_time
@@ -95,7 +89,7 @@ No other Go marker-file library exposes this much.
 We don't claim the family is the right tool for every locking
 problem. Things we deliberately don't do:
 
-- **Reentrant locks** (except pglock's native reentrancy)
+- **Reentrant locks** (no backend, pglock included, is reentrant)
 - **Wait/block APIs** (`Acquire` always returns immediately)
 - **Redlock multi-master Redis**
 - **Distributed deadlock detection across multiple lock names**

@@ -1,7 +1,6 @@
 package flock
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"sync/atomic"
@@ -56,6 +55,12 @@ func (h *Holder) Token() uint64 {
 // the next caller of Acquire) to take it. Calling Release more than
 // once is a no-op.
 //
+// The lock file itself is left in place (an empty file). Deleting it
+// would break mutual exclusion: a process that opened the file just
+// before the delete would lock the now-unlinked inode, while the next
+// caller creates a new file at the same path and locks that one too,
+// so two holders would both believe they own the lock.
+//
 // Errors from os.File.Close are surfaced; the lock is considered
 // released regardless of whether Close succeeded (the OS will tear
 // down the fd on process exit at the latest).
@@ -64,19 +69,14 @@ func (h *Holder) Release() error {
 		return nil
 	}
 	closeErr := h.file.Close()
-	removeErr := os.Remove(h.path)
 
 	if !h.acquiredAt.IsZero() {
 		h.observe.recordHold(h.name, time.Since(h.acquiredAt))
 	}
 	h.observe.recordActive(h.name, -1)
 
-	switch {
-	case closeErr == nil && (removeErr == nil || errors.Is(removeErr, os.ErrNotExist)):
-		return nil
-	case closeErr != nil:
+	if closeErr != nil {
 		return fmt.Errorf("flock: close: %w", closeErr)
-	default:
-		return fmt.Errorf("flock: remove: %w", removeErr)
 	}
+	return nil
 }

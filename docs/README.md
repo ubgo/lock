@@ -55,11 +55,10 @@ Deeper into how the family is built and why decisions were made.
   per-name vs global monotonicity, and consumer-side
   implementation.
 - [`design/observability.md`](./design/observability.md) —
-  slog / Prometheus / OTel hooks; TraceID propagation into the
-  marker file (filelock-only currently).
+  slog / Prometheus / OTel hooks on every backend except memlock; TraceID propagation into lock state (marker, key value, `application_name`, owner column).
 - [`design/races.md`](./design/races.md) — TOCTOU, NFS, PID
   reuse, sweep races, Redis failover, etcd lease expiry,
-  Postgres session drops, flock per-fd vs per-process.
+  Postgres session drops, flock lock ownership and lock-file deletion.
 
 ## Reading order recommendations
 

@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: pglock is described as not reentrant in the comparison table; a release with an already-ended context leaves the lease until its TTL.
+
+## [v0.1.2] - 2026-11-28
+
+### Added
+
+- A refused `Acquire` or `AcquireAll` returns a `*LeaseError` (unwrapping to `ErrLocked`) with the held key, its fence, expiry and new `Owner` field, read by the statement that found it held, so a caller can say which resource is busy and until when without an extra `Inspect` round trip that could race with the release.
+
+## [v0.1.1] - 2026-11-28
+
+### Changed
+
+- Requires `github.com/ubgo/lock` v0.1.1: the module proxy's copy of the root module at v0.1.0 lacks the observability types this module uses, so v0.1.0 did not build outside this repository.
+
+## [v0.1.0] - 2026-11-28
+
 ### Added
 
 - New module: a Postgres lease kept as a row, on `database/sql` with the application's own `*sql.DB`; the module imports no driver.
@@ -12,7 +30,9 @@ All notable changes to this project will be documented in this file.
 - `Holder.Extend`, `Holder.Release` (clears the expiry, keeps the row and its fence), optional auto-renew with `WithRenewInterval`, and `Holder.Lost()` / `Holder.Err()` to learn when the lease is gone.
 - `Holder.VerifyTx` and `Factory.VerifyTx` (key + fence): check and hold the fence inside the caller's own `*sql.Tx` (`FOR SHARE`), failing with `ErrLockLost` or `ErrLeaseExpired` (as `*LeaseError`), so the caller's writes commit only while it holds the lease.
 - `Factory.AcquireAll`: several leases in one transaction, sorted and de-duplicated, all or nothing; `Group` verifies, extends and releases in the same order.
-- A refused `Acquire` or `AcquireAll` returns a `*LeaseError` (unwrapping to `ErrLocked`) with the held key, its fence, expiry and new `Owner` field, read by the statement that found it held, so a caller can say which resource is busy and until when without an extra `Inspect` round trip that could race with the release.
 - Database clock by default, `WithClock` for tests. `WithOwner`, `WithMaxConcurrent` (semaphore), `Factory.Inspect`, `AsLocker`, and the family's observability hooks.
 
-[Unreleased]: https://github.com/ubgo/lock/commits/main/pgleaselock
+[Unreleased]: https://github.com/ubgo/lock/compare/pgleaselock/v0.1.2...HEAD
+[v0.1.2]: https://github.com/ubgo/lock/releases/tag/pgleaselock/v0.1.2
+[v0.1.1]: https://github.com/ubgo/lock/releases/tag/pgleaselock/v0.1.1
+[v0.1.0]: https://github.com/ubgo/lock/releases/tag/pgleaselock/v0.1.0

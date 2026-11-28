@@ -15,23 +15,19 @@
 //	│ ubgo/pglock              │ Multi-host. Already running Postgres.  │
 //	│                          │ Free crash safety from session close.  │
 //	│ ubgo/redislock           │ Multi-host. AP semantics OK.           │
-//	│ ubgo/etcdlock (planned)  │ Multi-host. Strongest consistency.     │
+//	│ ubgo/etcdlock            │ Multi-host. Strongest consistency.     │
 //	│ ubgo/flock               │ Single-host. Kernel-fenced.            │
 //	│ ubgo/filelock            │ Single-host. Operator-readable marker. │
 //	└──────────────────────────┴────────────────────────────────────────┘
 //
-// # Reentrancy — the family-wide exception
+// # Not reentrant
 //
-// Postgres advisory locks are reentrant by default: the same session
-// can call pg_advisory_lock(K) twice and the lock is held with a
-// counter of 2. We don't fight this. If you call Acquire twice for
-// the same name on the same session/Holder, both will succeed and
-// you must call Release twice to fully drop the lock.
-//
-// Other modules in the ubgo/lock-* family (filelock, flock,
-// redislock, etcdlock) are deliberately NOT reentrant — see
-// MISSION §6 for the design discussion. pglock inherits Postgres'
-// behaviour rather than emulating non-reentrancy on top.
+// Postgres advisory locks are reentrant within one session, but every
+// Acquire runs on its own connection taken from the pool, and a held
+// Holder keeps its connection checked out. A second Acquire of the
+// same name — from the same goroutine, Lock or Factory — therefore
+// runs on a different session and returns [ErrLocked], exactly like
+// the other backends in the family.
 //
 // # Lock keys
 //

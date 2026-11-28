@@ -668,10 +668,7 @@ without touching the scheduler code.
 
 ### Always check `errors.Is(err, <backend>.ErrLocked)`
 
-Across the family every backend returns its own `ErrLocked`
-sentinel that wraps the family's `lock.ErrLocked`. Code that uses
-the concrete backend can check the concrete sentinel; code against
-the `lock.Locker` interface should check `lock.ErrLocked`.
+Across the family every backend returns its own `ErrLocked` sentinel from its concrete methods; it does not wrap `lock.ErrLocked`, so `errors.Is(err, lock.ErrLocked)` is false there. Code that uses the concrete backend checks the concrete sentinel; code against the `lock.Locker` interface (via `AsLocker()`, which translates) checks `lock.ErrLocked`.
 
 ### Always use `WithLock` for the basic case
 
@@ -686,10 +683,9 @@ You only need bare `Acquire`/`Release` when:
 
 ### Always set a sensible context
 
-Acquire respects `ctx.Done()`. For interactive paths (HTTP
-handlers), use the request's ctx so canceling the request also
-abandons the acquire. For batch jobs, use a parent ctx with a
-deadline that exceeds the longest healthy run time.
+Acquire respects `ctx.Done()`. For interactive paths (HTTP handlers), use the request's ctx so canceling the request also abandons the acquire. For batch jobs, use a parent ctx with a deadline that exceeds the longest healthy run time.
+
+The network backends also run their release with a context (`ReleaseContext(ctx)`, `WithLock`'s ctx, the ctx the `AsLocker` adapter captured at Acquire). If that ctx has already ended, redislock and pgleaselock cannot release and the lock stays until its TTL; pglock closes the connection to drop it. Release with a fresh context when the work's context may have ended.
 
 ### Always test against `memlock`
 

@@ -36,9 +36,7 @@ descriptor**. The lock is automatically released when:
 
 **Failure modes flock does NOT handle:**
 
-- Marker file lingering on disk after Release. The lock state was
-  in the kernel's fd table; the file is just a handle. Cosmetic
-  issue only.
+- The lock file staying on disk. This is deliberate: `Release` closes the descriptor and keeps the empty file, because deleting it would let two processes lock two different files at the same path. The lock state lives in the kernel; the file is just a handle.
 - Cross-host coordination (don't use flock on NFS).
 
 ## pglock
@@ -66,11 +64,8 @@ descriptor**. The lock is automatically released when:
   the lock is still recorded. Mitigation: tune
   `tcp_keepalives_idle` / `tcp_keepalives_interval` Postgres
   settings.
-- Your code keeping a Holder around after the underlying
-  connection reset. Holder.Release will (correctly) report
-  no-op, but your code may have done un-protected work since
-  the disconnect. Mitigation: `pgleaselock`, whose fence is
-  checked inside your own transaction (`VerifyTx`).
+- Your code keeping a Holder around after the underlying connection reset. The Holder is not told; Holder.Release then returns an error, but your code may have done un-protected work since the disconnect. Mitigation: `pgleaselock`, whose fence is checked inside your own transaction (`VerifyTx`).
+- A Release whose statement fails (for example its ctx is already cancelled) closes the connection instead of returning it to the pool, so the session ends and the lock is dropped; the error is still returned.
 
 ## pgleaselock
 
@@ -159,15 +154,9 @@ Release happens when:
 
 ### Auto-keepalive details
 
-`concurrency.NewSession(cli, concurrency.WithTTL(30))` starts a
-goroutine that pings etcd every TTL/3 seconds. As long as the
-client process is alive AND can reach etcd, the keepalive
-succeeds and the lease is renewed.
+Acquire grants a lease with the Acquire context, then starts a `concurrency.Session` on it whose keepalive runs on a context that is never cancelled: the lease is renewed (the etcd client sends a keepalive about every TTL/3) until `Release` closes the session, even after the context passed to Acquire has ended. As long as the client process is alive AND can reach etcd, the lease stays alive.
 
-If the keepalive fails twice in a row (network blip), the
-session goroutine reports the error via `session.Done()`. We
-don't currently surface this on `*Holder` — improving this is
-on the roadmap.
+When the keepalive stops for good (the lease expired or was revoked, the client was closed), the session's `Done()` channel closes. etcdlock does not surface this on `*Holder`: the holder is not told that its lock is gone. Use the fencing token where you write.
 
 ## filelock
 
@@ -264,7 +253,7 @@ over." Subtleties depend on the strategy:
 - `TimeOnly`: time always consulted. If shorter than your job's
   healthy run time → parallel execution.
 
-See MISSION §4.9 for the foot-gun walkthrough with concrete
+See [`flaws.md`](../flaws.md#withstaleafter-is-easy-to-misuse) for the foot-gun walkthrough with concrete
 timestamps.
 
 ## memlock

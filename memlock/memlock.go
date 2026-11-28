@@ -52,34 +52,50 @@ var ErrLocked = errors.New("memlock: locked")
 // Factory holds the in-memory lock state. Construct one per test
 // (or per test suite); state is not shared across factories.
 type Factory struct {
-	mu     sync.Mutex
-	state  map[string]*lockState
-	tokens map[string]*atomic.Uint64
+	mu       sync.Mutex
+	state    map[string]*lockState
+	tokens   map[string]*atomic.Uint64
+	defaults config
 }
 
-// NewFactory returns an empty Factory. Options are accepted for API
-// parity with [github.com/ubgo/lock/filelock.NewFactory] but currently
-// none of them affect behaviour — the in-memory backend has no dir
-// or stale window to configure. Future options that DO matter (e.g.
-// observability hooks) will be plumbed through here.
-func NewFactory(_ ...Option) *Factory {
+// NewFactory returns an empty Factory. Options given here are the
+// defaults for every Acquire / WithLock call; per-call options
+// override them. [WithMaxConcurrent] is the only option: the
+// in-memory backend has no directory, TTL, stale window or
+// observability hooks to configure.
+func NewFactory(opts ...Option) *Factory {
 	return &Factory{
-		state:  make(map[string]*lockState),
-		tokens: make(map[string]*atomic.Uint64),
+		state:    make(map[string]*lockState),
+		tokens:   make(map[string]*atomic.Uint64),
+		defaults: applyOptions(config{maxConcurrent: 1}, opts),
 	}
 }
 
-// Option is currently a no-op extension point. Mirroring the filelock
-// API surface so tests can swap factories without changing options
-// passed by production code.
+// Option configures a [Factory] or a single Acquire / WithLock call.
+// Note that memlock's Option is its own type: options from another
+// backend (filelock.WithDir and so on) cannot be passed to memlock.
 type Option func(*config)
 
 type config struct {
 	maxConcurrent int
 }
 
-// WithMaxConcurrent enables semaphore mode for a per-call Acquire.
-// Default 1 == singleton.
+func applyOptions(base config, opts []Option) config {
+	cfg := base
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	return cfg
+}
+
+// WithMaxConcurrent enables semaphore mode: up to n holders may hold
+// the same name at once. Default 1 == singleton. Values < 1 are
+// clamped to 1. Works on [NewFactory] (default for every call) and per
+// call. As with the other backends, every caller of the same name
+// should pass the same n: the limit is checked against the n of the
+// caller that is acquiring.
 func WithMaxConcurrent(n int) Option {
 	return func(c *config) {
 		if n < 1 {
@@ -96,12 +112,7 @@ func (f *Factory) Acquire(ctx context.Context, name string, opts ...Option) (*Ho
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	cfg := config{maxConcurrent: 1}
-	for _, opt := range opts {
-		if opt != nil {
-			opt(&cfg)
-		}
-	}
+	cfg := applyOptions(f.defaults, opts)
 
 	f.mu.Lock()
 	st, ok := f.state[name]

@@ -13,9 +13,7 @@
 A family of named-mutex implementations for Go. Single-host
 (`filelock`, `flock`) and distributed (`redislock`, `pglock`,
 `pgleaselock`, `etcdlock`) backends share one tiny `Locker` interface — your
-caller code swaps backends without changing. Crash recovery,
-fencing tokens, semaphore mode, and observability hooks ship
-with every backend out of the box.
+caller code swaps backends without changing. Crash recovery, fencing tokens, semaphore mode, and observability hooks ship with every one of the six (the in-memory `memlock` test backend has semaphore mode and tokens, no hooks).
 
 ## Table of contents
 
@@ -96,13 +94,8 @@ swap mechanisms when your infra changes (single-host → distributed).
 - **Production-grade defaults.** Crash recovery, fencing tokens,
   observability hooks, structured logging, periodic stale cleanup.
   Things every "tutorial" lock library forgets.
-- **No-surprise semantics.** Every backend's `Acquire` is
-  non-blocking and returns `lock.ErrLocked` on contention — same
-  sentinel everywhere. No backend silently waits, no backend uses
-  a custom error type. Predictable.
-- **Tested across platforms.** Linux, macOS, Windows in CI. Real
-  Postgres + real etcd in CI service containers. Unit tests run
-  in milliseconds via `memlock`.
+- **No-surprise semantics.** Every backend's `Acquire` is non-blocking and fails fast on contention. Through the `lock.Locker` interface (`AsLocker()`) that failure is always `lock.ErrLocked`; the concrete backend methods return their own `<backend>.ErrLocked` (pgleaselock wraps it in a `*LeaseError` that says who holds the lock). No backend silently waits. Predictable.
+- **Tested across platforms.** The CI workflows (run on demand) test on Linux, macOS and Windows, and run the Postgres and etcd suites against real service containers. Unit tests run in milliseconds via `memlock`.
 - **Minimal cores.** The interface module has zero deps. Each
   backend has only the deps it needs (e.g. `pglock` has pgx,
   `redislock` has go-redis — never both).
@@ -141,13 +134,13 @@ For unit tests, every backend has the same shape — substitute
 | **Crash recovery** | PID probe + stale window + Sweep | Kernel — instant on fd close | TTL expiry | Session close | TTL expiry | Lease expiry |
 | **Need extra infra** | none | none | Redis | Postgres | Postgres (one table) | etcd cluster |
 | **TTL to tune** | optional | none | yes | none | yes | yes |
-| **Reentrant** | no | no | no | **yes** (PG native) | no | no |
-| **Fencing tokens** | per-name sidecar | per-name sidecar | per-name INCR | txid at acquire (not stored) | **per-name, stored; checkable in your tx** | **mod_revision (global)** |
+| **Reentrant** | no | no | no | no | no | no |
+| **Fencing tokens** | per-name sidecar | per-name sidecar | per-name INCR | txid at acquire (not stored) | **per-name, stored; checkable in your tx** | **etcd revision at acquire (global)** |
 | **Semaphore (`WithMaxConcurrent`)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Sweep** | ✅ | n/a (kernel cleans) | n/a (TTL cleans) | n/a (session cleans) | n/a (TTL cleans) | n/a (lease cleans) |
 | **Operator visibility** | rich marker fields | none | `redis-cli GET <key>` | `pg_locks` view | `SELECT` the lease table | `etcdctl get <key>` |
 | **Observability hooks** | ✅ slog/metrics/spans | ✅ same | ✅ same | ✅ same | ✅ same | ✅ same |
-| **TraceID propagation** | marker debug field | slog field | embedded in SET value | via `application_name` | in `owner` column | in lock key value |
+| **TraceID propagation** | marker debug field | log field only | embedded in SET value | via `application_name` | in `owner` column | in lock key value |
 | **Strong consistency** | local-fs only | local-fs only | weakly (AP) | ACID single primary | ACID single primary | ✅ Raft |
 
 ## Which Postgres backend: pglock or pgleaselock?
@@ -181,7 +174,7 @@ Both run on the Postgres you already have. They make opposite trade-offs:
 | **`lock/redislock`** | Redis `SET NX EX` + Lua-guarded release. Best when you already run Redis and AP semantics are fine. |
 | **`lock/pglock`** | Postgres `pg_try_advisory_lock`. Session-tied — no TTL to tune. The default if you already run Postgres. |
 | **`lock/pgleaselock`** | Postgres lease kept as a row, on `database/sql`. Stored fence checkable inside your own transaction; holds no connection between calls (pooler-safe); several locks in one sorted call. |
-| **`lock/etcdlock`** | etcd lease + `concurrency.Mutex`. Strong (Raft) consistency, FIFO fairness, globally-monotonic mod_revision fencing. The default when you need rigorous correctness. |
+| **`lock/etcdlock`** | etcd lease + `concurrency.Mutex`. Strong (Raft) consistency, globally-monotonic revision fencing. The default when you need rigorous correctness. |
 | **`lock/memlock`** | In-memory drop-in for tests. Same `lock.Locker` interface as production. |
 | **`lock/contrib/gocronlock`** | Adapter to `github.com/go-co-op/gocron/v2`. Hand any backend to `gocron.WithDistributedLocker`. |
 
@@ -387,21 +380,15 @@ typically 1-line-per-call-site:
 |---|---|
 | `lock.Lock(); defer lock.Unlock()` | `h, err := locks.Acquire(ctx, "x"); defer h.Release()` |
 | `lock.TryLock()` (no error) | `h, err := locks.Acquire(ctx, "x"); errors.Is(err, lock.ErrLocked)` |
-| `lock.Lock(timeout)` (blocking) | `ctx, _ := context.WithTimeout(ctx, timeout); locks.Acquire(ctx, "x")` |
+| `lock.Lock(timeout)` (blocking) | no blocking variant: retry `locks.Acquire(ctx, "x")` on `ErrLocked` until a `context.WithTimeout(ctx, timeout)` expires (a deadline alone does not make `Acquire` wait) |
 
 For services with many lock names sharing config, the `Factory`
 pattern collapses 5 lines of boilerplate to one per call site.
 
 ## What's not in scope
 
-- **Reentrant locks** (except `pglock`, which inherits Postgres'
-  native reentrancy). Reentrancy hides design problems; we follow
-  Go's `sync.Mutex` stance — refactor to `xxxLocked()` helpers
-  instead. See [`docs/non-goals.md`](./docs/non-goals.md).
-- **Wait-or-block APIs.** Every `Acquire` is non-blocking and returns
-  `ErrLocked` immediately. If you want a deadline, wrap with
-  `context.WithTimeout`. Marker locks aren't the right tool for
-  serialising long work.
+- **Reentrant locks.** No backend is reentrant, `pglock` included (it takes its own connection per Acquire). Reentrancy hides design problems; we follow Go's `sync.Mutex` stance — refactor to `xxxLocked()` helpers instead. See [`docs/non-goals.md`](./docs/non-goals.md).
+- **Wait-or-block APIs.** Every `Acquire` is non-blocking and returns `ErrLocked` immediately. If you want to wait, retry in a loop bounded by a `context.WithTimeout`. Locks aren't the right tool for serialising long work.
 - **Redlock-style multi-master Redis.** `redislock` is single-master
   (Sentinel-friendly). For quorum-correct distributed locking,
   use `etcdlock` — Raft does that job correctly.

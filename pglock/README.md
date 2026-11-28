@@ -8,7 +8,7 @@
 go get github.com/ubgo/lock/pglock
 ```
 
-Part of the [`ubgo/lock-*` family](#sister-modules).
+Part of the [`ubgo/lock` family](#sister-modules).
 
 ## Quick start
 
@@ -64,7 +64,7 @@ PID probe.
 | Crash safety | Session close | TTL expiry | Kernel fd close | PID probe + Sweep |
 | Need extra infra | Postgres | Redis | none | none |
 | TTL to tune | none | yes | none | optional |
-| Reentrant | ✅ (Postgres native) | ❌ | ❌ | ❌ |
+| Reentrant | ❌ (each Acquire uses its own session) | ❌ | ❌ | ❌ |
 | Strong consistency | ✅ (single primary) | weakly | n/a | n/a |
 
 **Pick `pglock` when** you already run Postgres and want distributed
@@ -72,19 +72,17 @@ locking with the simplest possible failure model. The session-close
 guarantee makes the operational story very short: nothing to clean
 up, nothing to size, nothing to monitor.
 
-## Reentrancy — the family-wide exception
+## Not reentrant
 
-Postgres advisory locks are reentrant by default: the same session
-can acquire the same key twice and the lock is held with a counter
-of 2. We don't fight this. If you call `Acquire` twice on the same
-Holder's session, both succeed and you must Release twice.
+Postgres advisory locks are reentrant within one session, but pglock never reuses a session for a second lock: every `Acquire` takes its own connection from the pool and a Holder keeps its connection checked out. A second `Acquire` of a held name, from the same process too, runs on another session and returns `ErrLocked`, like every other backend in the family (see [`docs/non-goals.md`](../docs/non-goals.md) for why the family is non-reentrant).
 
-Other modules in the family (filelock, flock, redislock, etcdlock)
-are deliberately NOT reentrant — see filelock's MISSION §6 for why
-(reentrancy hides design problems; the right fix is to refactor into
-`xxxLocked()` private helpers, not to rely on library magic). pglock
-inherits Postgres' behaviour rather than emulating non-reentrancy
-on top.
+## Fencing token
+
+`Holder.Token()` is `txid_current()` read on the holder's session right after the lock is taken. Transaction ids rise across the whole Postgres instance, so later acquires get larger tokens, but the token is stored nowhere: no other transaction can ask whether it is still current. It is 0 if that query failed. Use [`pgleaselock`](../pgleaselock) when the fence must be checked where you write.
+
+## Releasing
+
+`Release` / `ReleaseContext(ctx)` runs `pg_advisory_unlock` and returns the connection to the pool. If that statement fails (for example ctx is already cancelled, which happens with `WithLock` when the work ran into its deadline), the connection is closed instead, which ends the session and drops the lock, and the error is returned. If the session dies while the lock is held (network drop, server restart, `pg_terminate_backend`), Postgres drops the lock and the Holder is not told; Release then returns an error.
 
 ## API at a glance
 
@@ -96,10 +94,15 @@ on top.
 | `Factory.Acquire(ctx, name, opts...) (*Holder, error)` | Same, factory-scoped. |
 | `Factory.WithLock(ctx, name, fn, opts...) error` | Acquire → fn → Release. |
 | `WithLock(ctx, fl, fn, opts...) error` | Standalone form. |
-| `Factory.AsLocker() lock.Locker` | Backend-agnostic. |
-| `Holder.Release() error` | Idempotent. Postgres also releases on session close. |
-| `Holder.Key() int64` | Internal pg_advisory key (for `pg_locks` queries). |
-| `WithKeyOffset(off)` | Namespace pglock's keyspace. |
+| `Factory.AsLocker() lock.Locker` / `Lock.AsLocker()` | Backend-agnostic (maps `ErrLocked` to `lock.ErrLocked`). |
+| `Holder.Release() error` / `Holder.ReleaseContext(ctx) error` | Idempotent. Postgres also releases on session close. |
+| `Holder.Key() int64` | Internal pg_advisory key (for `pg_locks` queries); in semaphore mode the slot's key. |
+| `Holder.Token() uint64` | `txid_current()` at Acquire; not stored; 0 if the query failed. |
+| `Lock.Key() int64` | The name's base key (slot 0). |
+| `WithKeyOffset(off)` | Namespace pglock's keyspace. Default 0. |
+| `WithMaxConcurrent(n)` | Semaphore mode: up to `n` holders on keys `k+0 … k+n-1`. Default 1. Every caller of a name must pass the same `n`. |
+| `WithLogger`, `WithMetrics`, `WithSpanStarter`, `WithTraceIDExtractor` | Observability hooks; a trace ID sets the session's `application_name` to `lock:<name>\|trace:<id>`. |
+| `ErrLocked` | `pglock.ErrLocked` (not `lock.ErrLocked`; the `AsLocker` adapter translates). |
 
 ## Examples
 
@@ -122,9 +125,12 @@ return err
 The Postgres `pg_locks` view tells you who's holding what:
 
 ```sql
-SELECT pid, granted, objid
+-- pg_locks splits a bigint advisory key into classid (high 32 bits)
+-- and objid (low 32 bits), with objsubid = 1.
+SELECT pid, granted
 FROM pg_locks
-WHERE locktype = 'advisory' AND objid = $1; -- holder.Key()
+WHERE locktype = 'advisory' AND objsubid = 1
+  AND ((classid::bigint << 32) | objid::bigint) = $1; -- holder.Key()
 ```
 
 This is great for "is the cron actually running, or did somebody
@@ -165,18 +171,19 @@ Tests in this repo gate on `PGLOCK_TEST_DSN`:
 PGLOCK_TEST_DSN="postgres://user:pass@localhost/db?sslmode=disable" go test ./...
 ```
 
-CI runs the test suite against a postgres:16 service container.
+The CI workflow (run on demand) runs the test suite against a postgres:16 service container.
 
 ## Sister modules
 
 | Module | When to pick |
 |---|---|
-| **`ubgo/pglock`** *(this)* | Multi-host. Already running Postgres. |
-| `ubgo/redislock` | Multi-host. AP semantics OK. |
-| `ubgo/etcdlock` *(planned)* | Multi-host. Strongest consistency. |
-| `ubgo/flock` | Single-host. Kernel-fenced. |
-| `ubgo/filelock` | Single-host. Operator-readable marker. |
-| `ubgo/locker` | Shared interface. Backend-agnostic code. |
+| **`ubgo/lock/pglock`** *(this)* | Multi-host. Already running Postgres. |
+| `ubgo/lock/pgleaselock` | Multi-host. Postgres lease row: holds no connection, stored fence checkable in your transaction. |
+| `ubgo/lock/redislock` | Multi-host. AP semantics OK. |
+| `ubgo/lock/etcdlock` | Multi-host. Strongest consistency. |
+| `ubgo/lock/flock` | Single-host. Kernel-fenced. |
+| `ubgo/lock/filelock` | Single-host. Operator-readable marker. |
+| `ubgo/lock` | Shared interface. Backend-agnostic code. |
 
 ## License
 

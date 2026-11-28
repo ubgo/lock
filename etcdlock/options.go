@@ -38,7 +38,8 @@ func applyOptions(base config, opts []Option) config {
 // to others.
 //
 // Default 30s. Keep this longer than the max network partition you
-// want to tolerate. Minimum 5s — etcd doesn't accept TTLs below.
+// want to tolerate. Values below 5s are raised to 5s. The lease is
+// granted in whole seconds (fractions are dropped).
 func WithTTL(d time.Duration) Option {
 	return func(c *config) {
 		if d < 5*time.Second {

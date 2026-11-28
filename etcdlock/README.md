@@ -1,14 +1,13 @@
 # etcdlock
 
 > etcd-backed distributed advisory lock with Raft-strong consistency.
-> Lease-based crash safety, mod_revision fencing tokens, FIFO fairness
-> via etcd's `concurrency.Mutex`.
+> Lease-based crash safety and globally monotonic fencing tokens (the etcd revision), on etcd's `concurrency.Mutex`.
 
 ```bash
 go get github.com/ubgo/lock/etcdlock
 ```
 
-Part of the [`ubgo/lock-*` family](#sister-modules).
+Part of the [`ubgo/lock` family](#sister-modules).
 
 ## Quick start
 
@@ -45,28 +44,25 @@ func main() {
 
 Built on top of `go.etcd.io/etcd/client/v3/concurrency`:
 
-1. **Acquire** creates a new etcd Session (== lease + auto-keepalive
-   goroutine) with the configured TTL.
+1. **Acquire** grants a lease with the configured TTL (using the Acquire ctx) and starts an etcd Session on it (auto-keepalive goroutine). The keepalive runs until `Release`, not until the Acquire ctx ends.
 2. Constructs a `concurrency.Mutex` over a per-name prefix.
 3. Calls `Mutex.TryLock(ctx)` — non-blocking; returns
    `concurrency.ErrLocked` if somebody else owns the prefix.
 4. Translates that into our family's `etcdlock.ErrLocked`.
-5. Captures the response's `mod_revision` as the fencing token.
+5. Captures the revision in the TryLock response header (the create revision of the holder's key) as the fencing token. With a trace ID configured, the key's value is then set to `trace:<id>`.
 
-The session's lease is auto-keep-alived by the etcd client while the
-holder lives. If the holder process crashes (or partitions away from
-the etcd cluster long enough), the lease expires after the TTL and
-etcd deletes the holder's key automatically — the next Acquire wins.
+Acquire is not reentrant: a second Acquire of a held name, from the same process too, gets a new session and returns `ErrLocked`. `TryLock` does not queue, so there is no fairness between callers.
+
+The session's lease is auto-keep-alived by the etcd client until `Release`. If the holder process crashes (or partitions away from the etcd cluster long enough), the lease expires after the TTL and etcd deletes the holder's key automatically — the next Acquire wins. The Holder is not told when that happens; use the fencing token where you write. `Release` unlocks and revokes the lease (with `ReleaseContext(ctx)`, the unlock uses ctx; the revoke uses its own timeout).
 
 ## Why etcdlock vs the rest of the family?
 
 | | This module | redislock | pglock |
 |---|---|---|---|
 | Consistency | ✅ Raft (CP) | weakly (AP) | ACID via single primary |
-| Fencing tokens | mod_revision (globally monotonic) | Per-name INCR | n/a (session-tied) |
+| Fencing tokens | etcd revision (globally monotonic) | Per-name INCR | `txid_current()` at acquire (not stored) |
 | Need extra infra | etcd cluster | Redis | Postgres |
 | TTL to tune | yes | yes | none (session) |
-| FIFO fairness | ✅ via concurrency.Mutex | ❌ | ❌ |
 
 **Pick `etcdlock` when** correctness across a multi-host cluster is
 the primary requirement — you'd rather an Acquire fail clean than
@@ -83,12 +79,15 @@ unambiguous.
 | `Factory.Acquire(ctx, name, opts...) (*Holder, error)` | Same, factory-scoped. |
 | `Factory.WithLock(ctx, name, fn, opts...) error` | Acquire → fn → Release. |
 | `WithLock(ctx, fl, fn, opts...) error` | Standalone form. |
-| `Factory.AsLocker() lock.Locker` | Backend-agnostic. |
-| `Holder.Release() error` | Idempotent. Lease also expires on TTL. |
-| `Holder.Token() uint64` | etcd mod_revision (globally monotonic fence). |
+| `Factory.AsLocker() lock.Locker` / `Lock.AsLocker()` | Backend-agnostic. |
+| `Holder.Release() error` / `Holder.ReleaseContext(ctx) error` | Idempotent. Unlock + revoke the lease. Lease also expires on TTL. |
+| `Holder.Token() uint64` | etcd revision at which the lock was won (globally monotonic fence). |
 | `Holder.Key() string` | Underlying etcd key. |
-| `WithTTL(d)` | Lease TTL. Default 30s. Min 5s. |
-| `WithKeyPrefix(s)` | Default `/ubgo/etcdlock`. |
+| `WithTTL(d)` | Lease TTL. Default 30s. Values below 5s are raised to 5s; whole seconds. |
+| `WithKeyPrefix(s)` | Default `/ubgo/etcdlock`. Keys are `<prefix>/<name>/<lease-id>` (`<prefix>/<name>/<slot>/<lease-id>` in semaphore mode). |
+| `WithMaxConcurrent(n)` | Semaphore mode: up to `n` holders, one mutex prefix per slot. Default 1. Every caller of a name must pass the same `n`. |
+| `WithLogger`, `WithMetrics`, `WithSpanStarter`, `WithTraceIDExtractor` | Observability hooks; a trace ID is stored as the lock key's value (`trace:<id>`). |
+| `ErrLocked` | `etcdlock.ErrLocked` (not `lock.ErrLocked`; the `AsLocker` adapter translates). |
 
 ## Examples
 
@@ -106,7 +105,7 @@ return err
 
 ### Globally-monotonic fencing
 
-etcd's `mod_revision` is monotonic across the entire etcd cluster
+etcd's revision is monotonic across the entire etcd cluster
 — a stronger guarantee than per-name INCR. Useful for downstream
 "reject stale write" patterns where multiple lock names need to be
 totally ordered:
@@ -151,12 +150,13 @@ CI runs against an etcd:v3.5 service container.
 
 | Module | When to pick |
 |---|---|
-| **`ubgo/etcdlock`** *(this)* | Multi-host. Strong consistency. Can run an etcd cluster. |
-| `ubgo/redislock` | Multi-host. AP semantics OK. |
-| `ubgo/pglock` | Multi-host. Already running Postgres. |
-| `ubgo/flock` | Single-host. Kernel-fenced. |
-| `ubgo/filelock` | Single-host. Operator-readable marker. |
-| `ubgo/locker` | Shared interface. Backend-agnostic code. |
+| **`ubgo/lock/etcdlock`** *(this)* | Multi-host. Strong consistency. Can run an etcd cluster. |
+| `ubgo/lock/redislock` | Multi-host. AP semantics OK. |
+| `ubgo/lock/pglock` | Multi-host. Already running Postgres. |
+| `ubgo/lock/pgleaselock` | Multi-host. Postgres lease row with a stored fence. |
+| `ubgo/lock/flock` | Single-host. Kernel-fenced. |
+| `ubgo/lock/filelock` | Single-host. Operator-readable marker. |
+| `ubgo/lock` | Shared interface. Backend-agnostic code. |
 
 ## License
 

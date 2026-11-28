@@ -54,7 +54,7 @@ func WithSpanStarter(s SpanStarter) Option {
 }
 
 // WithLogger installs a [slog.Logger] that will receive structured
-// events for every Acquire / Release / Sweep. Pass [slog.Default]() to
+// events for every Acquire / Release (Sweep is not logged). Pass [slog.Default]() to
 // route events to the application's default handler. A nil logger
 // silences logging.
 func WithLogger(l *slog.Logger) Option {
