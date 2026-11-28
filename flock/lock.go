@@ -74,8 +74,10 @@ func slotLockPath(dir, name string, slot int) string {
 //  3. For each slot: open (or create) the lock file; call the
 //     platform's non-blocking advisory lock (flock LOCK_NB on Unix,
 //     LockFileEx with LOCKFILE_FAIL_IMMEDIATELY on Windows).
-//  4. On success, bump the per-name fence counter and return a Holder.
-//     On contention, close the fd and continue to the next slot.
+//  4. On success, bump the per-name fence counter (under its guard,
+//     see fence.go) and return a Holder; if the bump fails, close the
+//     fd (dropping the lock) and return the error. On contention,
+//     close the fd and continue to the next slot.
 //
 // The kernel automatically releases the lock when the fd is closed
 // (Holder.Release) OR when the process exits.
@@ -106,11 +108,11 @@ func acquire(ctx context.Context, name string, cfg config) (h *Holder, err error
 	}
 
 	if cfg.maxConcurrent <= 1 {
-		h, err = acquireSlot(name, cfg, -1)
+		h, err = acquireSlot(ctx, name, cfg, -1)
 		return h, err
 	}
 	for slot := 0; slot < cfg.maxConcurrent; slot++ {
-		h, err = acquireSlot(name, cfg, slot)
+		h, err = acquireSlot(ctx, name, cfg, slot)
 		if err == nil {
 			return h, nil
 		}
@@ -125,7 +127,7 @@ func acquire(ctx context.Context, name string, cfg config) (h *Holder, err error
 // acquireSlot opens + locks one slot. Pass slot=-1 for singleton
 // mode (uses the standard layout); slot>=0 selects
 // `<dir>/<name>.<slot>.lock`.
-func acquireSlot(name string, cfg config, slot int) (*Holder, error) {
+func acquireSlot(ctx context.Context, name string, cfg config, slot int) (*Holder, error) {
 	var path string
 	if slot < 0 {
 		path = lockPath(cfg.dir, name)
@@ -145,7 +147,11 @@ func acquireSlot(name string, cfg config, slot int) (*Holder, error) {
 		return nil, fmt.Errorf("flock: lock: %w", err)
 	}
 
-	token := bumpFence(cfg.dir, name)
+	token, err := bumpFence(ctx, cfg.dir, name)
+	if err != nil {
+		_ = f.Close() // drops the kernel lock: no Holder without a token
+		return nil, err
+	}
 	return &Holder{path: path, file: f, token: token}, nil
 }
 

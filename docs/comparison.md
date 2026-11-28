@@ -68,8 +68,7 @@ libraries get this right too.
 
 ### 4. etcd `mod_revision` as fencing token
 
-etcd's `concurrency.Mutex` returns the cluster revision at which the lock key was written (its create revision) — which is monotonic across the whole cluster, not per-name. We expose it as `Holder.Token() uint64`. A stronger fence than
-per-name INCR.
+etcd's `concurrency.Mutex` returns the cluster revision at which the lock key was written (its create revision) — which is monotonic across the whole cluster, not per-name. We expose it as `Holder.Token() uint64`. A stronger fence than a per-name counter.
 
 ### 5. Marker file with PID + start_time
 

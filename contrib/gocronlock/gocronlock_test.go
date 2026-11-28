@@ -69,3 +69,38 @@ func TestWorksWithMemlock(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// ctxHolder records which release path Unlock took.
+type ctxHolder struct {
+	released, ctxReleased bool
+	gotCtx                context.Context
+}
+
+func (h *ctxHolder) Release() error { h.released = true; return nil }
+func (h *ctxHolder) ReleaseContext(ctx context.Context) error {
+	h.ctxReleased, h.gotCtx = true, ctx
+	return nil
+}
+
+type oneHolderLocker struct{ h lock.Holder }
+
+func (l oneHolderLocker) Acquire(context.Context, string) (lock.Holder, error) { return l.h, nil }
+
+// Before the fix Unlock dropped its ctx and called Release, so a
+// network backend released with the (possibly ended) Lock ctx it had
+// captured. Now Unlock hands its own ctx to ReleaseContext.
+func TestUnlockPassesContextToContextReleaser(t *testing.T) {
+	h := &ctxHolder{}
+	gl, err := gocronlock.New(oneHolderLocker{h: h}).Lock(context.Background(), "job")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type key struct{}
+	ctx := context.WithValue(context.Background(), key{}, 1)
+	if err := gl.Unlock(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !h.ctxReleased || h.released || h.gotCtx != ctx {
+		t.Fatalf("Unlock took Release=%v ReleaseContext=%v", h.released, h.ctxReleased)
+	}
+}

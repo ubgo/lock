@@ -16,6 +16,7 @@ import (
 // inform an acquire-or-fail outcome — see docs/guides/filelock.md.
 type marker struct {
 	// Identity (consulted by Acquire)
+	owner    string // random id of this acquire; Release deletes only its own marker
 	pid      int
 	pidStart time.Time // best-effort process start time; zero if unknown
 	host     string
@@ -40,6 +41,11 @@ func writeMarker(w io.Writer, m marker) error {
 	// Identity block
 	if _, err := fmt.Fprintln(bw, "# Identity — read by Acquire"); err != nil {
 		return err
+	}
+	if m.owner != "" {
+		if _, err := fmt.Fprintf(bw, "owner=%s\n", m.owner); err != nil {
+			return err
+		}
 	}
 	if _, err := fmt.Fprintf(bw, "pid=%d\n", m.pid); err != nil {
 		return err
@@ -120,6 +126,8 @@ func readMarker(path string) (marker, error) {
 		key = strings.TrimSpace(key)
 		val = strings.TrimSpace(val)
 		switch key {
+		case "owner":
+			m.owner = val
 		case "pid":
 			n, err := strconv.Atoi(val)
 			if err != nil {

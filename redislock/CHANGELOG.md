@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- A release no longer depends on a context that may have ended. `Release()` runs on its own background context bounded by 5s (it used an unbounded `context.Background()`); `ReleaseContext(ctx)` runs the release on a context detached from ctx and bounded by 5s, returns the real result when ctx was already done, and stops waiting (the release finishes in the background) if ctx ends mid-release. The `AsLocker` adapter's `Release()` no longer uses the context passed to `Acquire`. Before, a job that ran until its deadline (`WithLock`, the adapter, gocronlock) failed to release and the key stayed until its TTL.
+- Fencing tokens keep rising when the counter key is lost. The token is now `max(counter + 1, server time in microseconds)`, computed in one Lua script on the fence key (Redis Cluster safe). Before, a counter lost to eviction, `FLUSHDB` or a failover restarted at 1.
+- A Holder never has token 0: if the fence script fails, `Acquire` deletes its key (value-guarded) and returns the error. Before, a failed `INCR` gave a Holder with token 0.
+
+### Added
+
+- `Holder.Lost()` / `Holder.Err()`: closed when `Extend` finds the lock gone (`github.com/ubgo/lock.LossNotifier`). The `AsLocker` adapter forwards `Lost`, `Err` and `ReleaseContext`.
+
+### Changed
+
+- Tokens now jump to the server clock in microseconds (about 1.8e15) on the first acquire after this version and keep rising from there; code that assumed tokens start at 1 or rise by exactly 1 must not.
+
 ### Changed
 
 - Docs: semaphore mode, the observability options and `HolderIdentifier` are documented; there is no built-in auto-renewal (it had been called planned); the fence counter key has no TTL and can reset if Redis loses it; a release with an already-cancelled context leaves the key until its TTL.

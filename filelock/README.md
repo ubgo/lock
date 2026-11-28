@@ -58,7 +58,7 @@ return err
 
 | | This package | `flock(2)` / `gofrs/flock` | Redis / etcd |
 |---|---|---|---|
-| Mechanism | Sentinel file with `O_CREATE\|O_EXCL` + PID probe | Kernel-enforced advisory locks | Network round-trip |
+| Mechanism | Sentinel file created exclusively (temp file + hard link) + PID probe; takeover and release under a kernel-locked `.guard` file | Kernel-enforced advisory locks | Network round-trip |
 | Crash recovery | ✅ PID liveness probe + stale window + Sweep | ✅ kernel releases on exit | ✅ TTL |
 | Cross-machine | ❌ | ❌ | ✅ |
 | Wait / block | ❌ — `Acquire` returns `ErrLocked` immediately | ✅ | ✅ |
@@ -74,6 +74,7 @@ processors. Reach for a sister `ubgo/lock` module when the lock needs to span ma
   so call sites need only the lock name and any per-call overrides.
 - **Crash recovery** — PID liveness probe (Linux/macOS/Windows) plus
   optional `WithStaleAfter` time fallback. Crashed holders get reclaimed automatically. PID-reuse detection (comparing process start times) works on Linux only.
+- **Safe takeover and release** — every marker carries a random owner id. Stale takeover, `Release` and `Sweep` read and act on a marker while holding an advisory kernel lock on its `<marker>.guard` file (held for a few system calls, dropped by the kernel if the process dies): exactly one of many callers takes over a stale marker, and a Holder whose marker was taken over gets `ErrLockLost` from `Release` instead of deleting the new holder's marker. Needs a local filesystem (atomic link, rename and exclusive create; advisory locks every participant sees); NFS is not supported. Guard files stay on disk; do not delete them while names are in use.
 - **Three stale strategies** — `PIDFirst` (default), `PIDOnly`,
   `TimeOnly`. Pick based on whether you trust PIDs (single-host
   yes, NFS no) and whether you want a time fallback.
@@ -106,8 +107,8 @@ processors. Reach for a sister `ubgo/lock` module when the lock needs to span ma
 | `WithLock(ctx, fl, fn, opts...) error` | Standalone form for `*Lock`. |
 | `Factory.Sweep(ctx) (int, error)` | Reclaim stale markers. |
 | `Factory.AsLocker() lock.Locker` / `Lock.AsLocker()` | Backend-agnostic interface (maps `ErrLocked` to `lock.ErrLocked`). |
-| `Holder.Release() error` | Idempotent. Deletes the marker without checking it is still ours. |
-| `Holder.Token() uint64` | Fencing token. |
+| `Holder.Release() error` | Idempotent. Deletes the marker only if its owner id is still this Holder's (checked under the marker's guard); `ErrLockLost` if it was taken over or removed. |
+| `Holder.Token() uint64` | Fencing token: unique and strictly rising per name (semaphore mode too), never 0. |
 | `Holder.Path() string` | Marker file path. |
 | `WithDir(dir)` | Default `os.TempDir()`. |
 | `WithStaleAfter(d)` | Reclaim markers older than d. |

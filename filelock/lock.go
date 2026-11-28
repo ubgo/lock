@@ -123,11 +123,11 @@ func acquire(ctx context.Context, name string, cfg config) (h *Holder, err error
 	}
 
 	if cfg.maxConcurrent <= 1 {
-		h, err = acquireSlot(name, cfg, -1)
+		h, err = acquireSlot(ctx, name, cfg, -1)
 		return h, err
 	}
 	for slot := 0; slot < cfg.maxConcurrent; slot++ {
-		h, err = acquireSlot(name, cfg, slot)
+		h, err = acquireSlot(ctx, name, cfg, slot)
 		if err == nil {
 			return h, nil
 		}
@@ -157,9 +157,9 @@ func outcomeFor(err error) string {
 // `<dir>/<name>.<slot>.lock`.
 //
 // On success the holder's fencing token is bumped via the per-name
-// sidecar (see fence.go). The fence bump is best-effort and never
-// blocks acquisition.
-func acquireSlot(name string, cfg config, slot int) (*Holder, error) {
+// sidecar (see fence.go). If the bump fails the marker is removed
+// again and the error returned: a Holder never has token 0.
+func acquireSlot(ctx context.Context, name string, cfg config, slot int) (*Holder, error) {
 	slotCfg := cfg
 	if slot >= 0 {
 		slotCfg.slot = slot
@@ -173,61 +173,131 @@ func acquireSlot(name string, cfg config, slot int) (*Holder, error) {
 		path = slotMarkerPath(cfg.dir, name, slot)
 	}
 
-	h, err := acquireMarker(path, slotCfg)
+	h, err := acquireMarker(ctx, path, slotCfg)
 	if err != nil {
 		return nil, err
 	}
-	h.token = bumpFence(cfg.dir, name)
+	token, err := bumpFence(ctx, cfg.dir, name)
+	if err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+		_ = removeOwnMarker(cleanupCtx, h.path, h.owner)
+		cancel()
+		return nil, err
+	}
+	h.token = token
 	return h, nil
 }
 
-// acquireMarker is the marker-creation half of acquireSlot. Split out
-// so fence-token bumping can wrap it without nested error-handling.
-func acquireMarker(path string, cfg config) (*Holder, error) {
-	// Step 1: fast path — try to create the marker exclusively.
-	if h, err := tryCreateMarker(path, cfg); err == nil {
+// acquireMarker is the marker-creation half of acquireSlot.
+//
+// The fast path creates the marker atomically and exclusively (see
+// createMarker) and needs no guard. When a marker exists, everything
+// else (read it, judge it, replace it) happens under the marker's
+// guard (guard.go). An existing marker changes only under that guard,
+// so the marker judged stale is exactly the one replaced, and of many
+// callers that find the same stale marker at once exactly one takes it
+// over: the others, once they get the guard, read the winner's fresh
+// marker and return ErrLocked.
+func acquireMarker(ctx context.Context, path string, cfg config) (*Holder, error) {
+	// Step 1: fast path — create the marker exclusively.
+	if h, err := createMarker(path, cfg); err == nil {
 		return h, nil
 	} else if !errors.Is(err, os.ErrExist) {
 		return nil, err
 	}
 
-	// Step 2: marker exists. Decide stale vs held.
-	existing, readErr := readMarker(path)
-	if readErr != nil {
-		if errors.Is(readErr, os.ErrNotExist) {
-			// Marker raced away between OpenFile and readMarker. Retry
-			// the fast path once — most contended caller wins.
-			if h, err := tryCreateMarker(path, cfg); err == nil {
-				return h, nil
-			} else if !errors.Is(err, os.ErrExist) {
-				return nil, err
+	// Step 2: marker exists. Decide stale vs held under the guard.
+	var h *Holder
+	err := withGuard(ctx, path, func() error {
+		existing, readErr := readMarker(path)
+		if readErr != nil {
+			if errors.Is(readErr, os.ErrNotExist) {
+				// Released between our create and the read: try once
+				// more, the most contended caller wins.
+				var err error
+				h, err = createMarker(path, cfg)
+				if errors.Is(err, os.ErrExist) {
+					return ErrLocked
+				}
+				return err
 			}
-			return nil, ErrLocked
+			// Unreadable (corrupt, permission). Don't take over
+			// silently — surface the error so an operator sees it.
+			return fmt.Errorf("filelock: read marker: %w", readErr)
 		}
-		// Marker is unreadable (corrupt, permission). Don't take over
-		// silently — surface the error so an operator sees it.
-		return nil, fmt.Errorf("filelock: read marker: %w", readErr)
+		if !isStale(existing, cfg) {
+			return ErrLocked
+		}
+		var err error
+		h, err = takeoverMarker(path, cfg)
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	if !isStale(existing, cfg) {
-		return nil, ErrLocked
-	}
-
-	// Stale → take over via temp file + rename. The rename is atomic
-	// on POSIX; on Windows os.Rename uses MoveFileEx which is also
-	// atomic for replace-existing.
-	return takeoverMarker(path, cfg)
+	return h, nil
 }
 
-// tryCreateMarker attempts the O_CREATE|O_EXCL fast path. Returns a
-// Holder on success, os.ErrExist if the marker already exists, or any
-// other os/filesystem error.
-func tryCreateMarker(path string, cfg config) (*Holder, error) {
+// writeTempMarker writes a complete marker for cfg into a new temp
+// file in dir (same filesystem, so link and rename stay atomic) and
+// returns the temp path and the marker's owner id.
+func writeTempMarker(dir string, cfg config) (string, string, error) {
+	m, err := buildMarker(cfg)
+	if err != nil {
+		return "", "", err
+	}
+	tmp, err := os.CreateTemp(dir, ".filelock-new-*")
+	if err != nil {
+		return "", "", fmt.Errorf("filelock: marker tempfile: %w", err)
+	}
+	tmpPath := tmp.Name()
+	if writeErr := writeMarker(tmp, m); writeErr != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return "", "", fmt.Errorf("filelock: write marker: %w", writeErr)
+	}
+	if closeErr := tmp.Close(); closeErr != nil {
+		_ = os.Remove(tmpPath)
+		return "", "", fmt.Errorf("filelock: close marker: %w", closeErr)
+	}
+	return tmpPath, m.owner, nil
+}
+
+// createMarker creates the marker at path only if none exists. It
+// writes the full marker to a temp file first and hard-links it into
+// place: link(2) fails with EEXIST when the path exists, so the create
+// is exclusive, and the marker appears with its whole content (a
+// reader never sees an empty or half-written marker). Returns
+// os.ErrExist (wrapped) when a marker exists.
+//
+// Filesystems without hard links (FAT, some FUSE and network mounts)
+// fall back to O_CREATE|O_EXCL plus a write; there a reader can see
+// the marker before its content.
+func createMarker(path string, cfg config) (*Holder, error) {
+	tmpPath, owner, err := writeTempMarker(filepath.Dir(path), cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	linkErr := os.Link(tmpPath, path)
+	switch {
+	case linkErr == nil:
+		return &Holder{path: path, owner: owner}, nil
+	case errors.Is(linkErr, os.ErrExist):
+		return nil, linkErr
+	}
+
+	// No hard links here: exclusive create, then copy the content.
+	data, err := os.ReadFile(tmpPath)
+	if err != nil {
+		return nil, fmt.Errorf("filelock: read marker tempfile: %w", err)
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	if writeErr := writeMarker(f, buildMarker(cfg)); writeErr != nil {
+	if _, writeErr := f.Write(data); writeErr != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
 		return nil, fmt.Errorf("filelock: write marker: %w", writeErr)
@@ -236,31 +306,49 @@ func tryCreateMarker(path string, cfg config) (*Holder, error) {
 		_ = os.Remove(path)
 		return nil, fmt.Errorf("filelock: close: %w", closeErr)
 	}
-	return &Holder{path: path}, nil
+	return &Holder{path: path, owner: owner}, nil
 }
 
-// takeoverMarker atomically replaces an existing marker. The temp file
-// is created in the same directory so os.Rename is a same-filesystem
-// operation (cross-fs renames are not atomic on POSIX).
+// takeoverMarker replaces an existing marker. The caller holds the
+// marker's guard. The temp file is created in the same directory so
+// os.Rename is a same-filesystem, atomic replace (MoveFileEx with
+// replace-existing on Windows).
 func takeoverMarker(path string, cfg config) (*Holder, error) {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".filelock-takeover-*")
+	tmpPath, owner, err := writeTempMarker(filepath.Dir(path), cfg)
 	if err != nil {
-		return nil, fmt.Errorf("filelock: takeover tempfile: %w", err)
-	}
-	tmpPath := tmp.Name()
-	if writeErr := writeMarker(tmp, buildMarker(cfg)); writeErr != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return nil, fmt.Errorf("filelock: write takeover marker: %w", writeErr)
-	}
-	if closeErr := tmp.Close(); closeErr != nil {
-		_ = os.Remove(tmpPath)
-		return nil, fmt.Errorf("filelock: close takeover marker: %w", closeErr)
+		return nil, err
 	}
 	if renameErr := os.Rename(tmpPath, path); renameErr != nil {
 		_ = os.Remove(tmpPath)
 		return nil, fmt.Errorf("filelock: rename takeover marker: %w", renameErr)
 	}
-	return &Holder{path: path}, nil
+	return &Holder{path: path, owner: owner}, nil
+}
+
+// removeOwnMarker deletes the marker at path only if it is still the
+// one written by the acquire with the given owner id. It runs under
+// the marker's guard, so no takeover can replace the marker between
+// the ownership check and the delete. It returns [ErrLockLost] when the
+// marker is gone or belongs to someone else (it was taken over as
+// stale, or removed by Sweep or an operator); the file is then left
+// alone.
+func removeOwnMarker(ctx context.Context, path, owner string) error {
+	return withGuard(ctx, path, func() error {
+		m, err := readMarker(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return ErrLockLost
+		case err != nil:
+			return fmt.Errorf("filelock: read marker on release: %w", err)
+		case m.owner != owner:
+			return ErrLockLost
+		}
+		if err := os.Remove(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return ErrLockLost
+			}
+			return fmt.Errorf("filelock: remove: %w", err)
+		}
+		return nil
+	})
 }

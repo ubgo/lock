@@ -135,9 +135,10 @@ For unit tests, every backend has the same shape — substitute
 | **Need extra infra** | none | none | Redis | Postgres | Postgres (one table) | etcd cluster |
 | **TTL to tune** | optional | none | yes | none | yes | yes |
 | **Reentrant** | no | no | no | no | no | no |
-| **Fencing tokens** | per-name sidecar | per-name sidecar | per-name INCR | txid at acquire (not stored) | **per-name, stored; checkable in your tx** | **etcd revision at acquire (global)** |
+| **Fencing tokens** | per-name sidecar (unique, never 0) | per-name sidecar (unique, never 0) | per-name counter with a server-clock floor | txid at acquire (not stored) | **per-name, stored; checkable in your tx** | **etcd revision at acquire (global)** |
 | **Semaphore (`WithMaxConcurrent`)** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Sweep** | ✅ | n/a (kernel cleans) | n/a (TTL cleans) | n/a (session cleans) | n/a (TTL cleans) | n/a (lease cleans) |
+| **Lost-lock signal (`lock.LossNotifier`)** | ❌ (`Release` returns `ErrLockLost`) | n/a (cannot be lost) | ✅ when `Extend` finds it gone | ✅ session health check | ✅ when `Extend` / renew / `VerifyTx` find it gone | ✅ session `Done()` |
 | **Operator visibility** | rich marker fields | none | `redis-cli GET <key>` | `pg_locks` view | `SELECT` the lease table | `etcdctl get <key>` |
 | **Observability hooks** | ✅ slog/metrics/spans | ✅ same | ✅ same | ✅ same | ✅ same | ✅ same |
 | **TraceID propagation** | marker debug field | log field only | embedded in SET value | via `application_name` | in `owner` column | in lock key value |
@@ -168,7 +169,7 @@ Both run on the Postgres you already have. They make opposite trade-offs:
 
 | Module | One-line pitch |
 |---|---|
-| **`lock`** | The contract. Tiny interface (`Acquire` → `Holder` with `Release`). Zero deps. |
+| **`lock`** | The contract. Tiny interface (`Acquire` → `Holder` with `Release`), plus the release rule (`ReleaseTimeout`, `ContextReleaser`) and the optional `LossNotifier`. Zero deps. |
 | **`lock/filelock`** | Marker file with PID + stale window. Operator-readable; rich features (semaphore, fencing, sweep, observability). The default if you're on one host and want to inspect markers. |
 | **`lock/flock`** | Kernel-fenced via `flock(2)` / `LockFileEx`. Smallest API; the kernel handles crash safety. The default if you're on one host and want zero ops. |
 | **`lock/redislock`** | Redis `SET NX EX` + Lua-guarded release. Best when you already run Redis and AP semantics are fine. |
@@ -240,6 +241,21 @@ svc := &payments.Service{locks: memlock.NewFactory().AsLocker()}
 only on `github.com/ubgo/lock` (zero-dep interface). The N concrete
 backends sit at the wiring layer and never bleed into business
 code.
+
+### Releasing, and learning that a lock is gone
+
+`Release()` never depends on a context that may have ended: every backend runs it on its own background context bounded by `lock.ReleaseTimeout` (5s), and the network backends' `ReleaseContext(ctx)` (also used by `WithLock`) runs the release on a context detached from ctx, so a job that ran until its deadline still frees its lock. Through the interface, `lock.ReleaseContext(ctx, h)` uses a holder's `ReleaseContext` when it has one.
+
+Holders that can learn while held that their lock is gone (pglock: the session died; etcdlock: the lease ended; pgleaselock and redislock: an `Extend`, renewal or `VerifyTx` found it taken) implement `lock.LossNotifier` (`Lost() <-chan struct{}`, `Err() error`), and their `AsLocker` adapters forward it. `lock.Lost(h)` returns that channel, or nil (never ready) for backends without one, so one `select` works for every backend:
+
+```go
+select {
+case <-lock.Lost(h):
+    return lock.LostErr(h) // stop: someone else may hold the lock now
+case err := <-done:
+    return err
+}
+```
 
 ## End-to-end use cases
 

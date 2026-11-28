@@ -14,15 +14,15 @@ family fits your situation.
 | **Recovery latency** | instant (probe) or up to stale window | **immediate** | n/a | up to TTL | **immediate** | up to TTL | up to TTL |
 | **Need extra infra** | none (filesystem) | none (filesystem) | none | Redis | Postgres | Postgres (one table, `Migrate`) | etcd cluster |
 | **Cross-platform** | linux/macos/windows | linux/macos/bsd/windows | all | all | all | all | all |
-| **NFS / shared FS safe** | ⚠️ depends on NFS version | ⚠️ depends on NFS version | n/a | yes | yes | yes | yes |
+| **NFS / shared FS safe** | ❌ not supported (needs atomic link/rename and advisory locks every client sees) | ⚠️ depends on NFS version | n/a | yes | yes | yes | yes |
 | **Strong consistency (CP)** | local-fs only | local-fs only | n/a | ❌ AP | ✅ single primary | ✅ single primary | ✅ Raft |
 | **TTL to tune** | optional (`WithStaleAfter`) | none | none | yes | none | yes | yes |
 | **Auto-renewal needed** | no | no | no | yes (long jobs) | no | yes (long jobs; built in: `WithRenewInterval`) | no (auto-keepalive) |
 | **Wait/block** | ❌ non-blocking | ❌ non-blocking | ❌ non-blocking | ❌ non-blocking | ❌ non-blocking | ❌ non-blocking (`SKIP LOCKED`) | ❌ non-blocking (TryLock) |
 | **Reentrant** | ❌ | ❌ | ❌ | ❌ | ❌ (one session per Acquire) | ❌ | ❌ |
-| **Fencing tokens** | ✅ per-name sidecar | ✅ per-name sidecar | ✅ per-name atomic | ✅ per-name INCR | ✅ txid at acquire (not stored) | ✅ **per-name, stored in the row** | ✅ **etcd revision at acquire (global)** |
+| **Fencing tokens** | ✅ per-name sidecar | ✅ per-name sidecar | ✅ per-name atomic | ✅ per-name counter, floored at the server clock (µs) | ✅ txid at acquire (not stored) | ✅ **per-name, stored in the row** | ✅ **etcd revision at acquire (global)** |
 | **Token scope** | per-name | per-name | per-name | per-name | per-Postgres-instance | per-name (per slot in semaphore mode) | **global cluster** |
-| **Token strict monotonic** | ✅ singleton, ⚠️ semaphore | ✅ singleton, ⚠️ semaphore | ✅ | ✅ | ✅ | ✅ (+1 per take, never goes back) | ✅ |
+| **Token strict monotonic** | ✅ (bumped under a guard lock, also in semaphore mode) | ✅ (same) | ✅ | ✅ (keeps rising if the counter key is lost, unless the server clock goes back) | ✅ | ✅ (+1 per take, never goes back) | ✅ |
 | **Semaphore (N holders)** | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` | ✅ `WithMaxConcurrent` |
 | **Sweep / cleanup** | ✅ `Factory.Sweep` | n/a (kernel) | n/a | n/a (TTL) | n/a (session) | n/a (TTL; rows kept to keep the fence) | n/a (lease) |
 | **Operator-readable** | ✅ rich marker fields | ❌ empty file | n/a | `redis-cli GET <key>` | `pg_locks` view | `SELECT` the lease table, `Factory.Inspect` | `etcdctl get <key>` |
@@ -30,6 +30,7 @@ family fits your situation.
 | **Observability hooks (slog/Prom/OTel)** | ✅ `WithLogger`/`WithMetrics`/`WithSpanStarter` | ✅ same | n/a | ✅ same | ✅ same | ✅ same | ✅ same |
 | **gocron compatibility** | ✅ via `contrib/gocronlock` | ✅ same | ✅ same | ✅ same | ✅ same | ✅ same | ✅ same |
 | **`lock.Locker` interface** | ✅ `AsLocker()` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Lost-lock signal (`Lost()` / `Err()`)** | ❌ (`Release` returns `ErrLockLost`) | n/a | n/a | ✅ when `Extend` finds it gone | ✅ session health check (`WithHealthCheck`, 10s) | ✅ when `Extend` / renew / `VerifyTx` find it gone | ✅ session `Done()` |
 | **Fence check inside your own transaction** | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ `VerifyTx` | ❌ |
 | **Holds a connection while locked** | n/a | n/a | n/a | ❌ | ✅ one per lock | ❌ (pooler-safe) | ❌ (lease keepalive stream) |
 | **Several locks in one call** | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ `AcquireAll` (sorted) | ❌ |
@@ -68,8 +69,8 @@ var l lock.Locker = locks.AsLocker()
 The only differences across backends are:
 
 1. **What `<deps>` you pass** — `filelock`/`flock`/`memlock`: nothing. `redislock`: a go-redis v9 client (`*redis.Client`, `*redis.ClusterClient`). `pglock`: `*pgxpool.Pool`. `pgleaselock`: `*sql.DB`. `etcdlock`: `*clientv3.Client`.
-2. **Which options exist** — every backend except memlock has `WithMaxConcurrent` and the observability hooks (`WithLogger`, `WithMetrics`, `WithSpanStarter`, `WithTraceIDExtractor`). On top: `filelock` and `flock` have `WithDir`, and filelock adds `WithStaleAfter` / `WithStaleStrategy`; `redislock` has `WithTTL` + `WithKeyPrefix`; `pglock` has `WithKeyOffset`; `pgleaselock` has `WithTTL`, `WithRenewInterval`, `WithTable`, `WithOwner`, `WithClock`; `etcdlock` has `WithTTL` + `WithKeyPrefix`. `memlock` has only `WithMaxConcurrent`.
-3. **Backend-specific holder methods** — `redislock.Holder` and `pgleaselock.Holder` have `Extend(ctx)`; `pgleaselock.Holder` also has `VerifyTx`, `Lost()`, `Err()`; `etcdlock.Holder.Token()` returns the etcd revision, etc.
+2. **Which options exist** — every backend has `WithMaxConcurrent`, and every backend except memlock has the observability hooks (`WithLogger`, `WithMetrics`, `WithSpanStarter`, `WithTraceIDExtractor`). On top: `filelock` and `flock` have `WithDir`, and filelock adds `WithStaleAfter` / `WithStaleStrategy`; `redislock` has `WithTTL` + `WithKeyPrefix`; `pglock` has `WithKeyOffset` and `WithHealthCheck`; `pgleaselock` has `WithTTL`, `WithRenewInterval`, `WithTable`, `WithOwner`, `WithClock`; `etcdlock` has `WithTTL` + `WithKeyPrefix`. `memlock` has only `WithMaxConcurrent`.
+3. **Backend-specific holder methods** — `redislock.Holder` and `pgleaselock.Holder` have `Extend(ctx)`; `pgleaselock.Holder` also has `VerifyTx`; `redislock`, `pglock`, `pgleaselock` and `etcdlock` holders have `ReleaseContext(ctx)` and `Lost()` / `Err()` (the root's `lock.ContextReleaser` and `lock.LossNotifier`, which their `AsLocker` adapters forward too); `etcdlock.Holder.Token()` returns the etcd revision and `LeaseID()` its lease, etc.
 4. **`memlock` has no `New` / `Lock` type** and no standalone `WithLock`: only the `Factory` form.
 5. **The error value** — each package's `ErrLocked` is its own; only `AsLocker()` returns `lock.ErrLocked`.
 
@@ -172,8 +173,8 @@ What happens if X fails?
 | Holder process killed (SIGKILL) | PID probe / Sweep reclaims | Kernel releases | n/a | TTL expires | Session releases | TTL expires | Lease expires |
 | Holder OOM | same as SIGKILL | same | n/a | same | same | same | same |
 | Holder GC pauses past TTL | n/a (no TTL by default) | n/a | n/a | **lock lost** (mitigation: Extend + fencing) | n/a | **lock lost**; stale writes refused by `VerifyTx` | **lock lost** if pause > TTL (mitigation: fencing) |
-| Network partition (holder ↔ backend) | n/a | n/a | n/a | TTL expires; both sides may believe they hold | TCP keepalive eventually drops session | TTL expires; the old holder's `VerifyTx`/`Extend` fail once it reconnects | Lease expires; both may believe |
-| Backend primary dies (failover) | n/a | n/a | n/a | **AP — may lose lock state** | advisory locks are not replicated: every lock is gone on the new primary and holders are not told | rows survive if replicated synchronously | Raft elects new leader, no loss |
+| Network partition (holder ↔ backend) | n/a | n/a | n/a | TTL expires; both sides may believe they hold | TCP keepalive eventually drops session; the health-check ping closes `Lost()` | TTL expires; the old holder's `VerifyTx`/`Extend` fail once it reconnects | Lease expires; both may believe |
+| Backend primary dies (failover) | n/a | n/a | n/a | **AP — may lose lock state** | advisory locks are not replicated: every lock is gone on the new primary; holders learn it from `Lost()` at the next health check (the old session is gone) | rows survive if replicated synchronously | Raft elects new leader, no loss |
 | Filesystem read-only / full | acquire fails | acquire fails | n/a | n/a | n/a | n/a | n/a |
 | Database connection pool exhausted | n/a | n/a | n/a | n/a | acquire waits for a free connection until ctx ends (each held lock pins one) | acquire waits for a free connection (held locks use none) | n/a |
 | Etcd quorum lost | n/a | n/a | n/a | n/a | n/a | n/a | acquire fails |

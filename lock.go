@@ -39,6 +39,15 @@
 // Wiring is at startup — your consumers decide which backend goes
 // behind the [Locker] interface.
 //
+// # Releasing and losing a lock
+//
+// Every backend follows one release rule, documented on
+// [ReleaseTimeout]: a release never depends on a context the caller
+// may already have cancelled. Two optional interfaces carry what some
+// backends add: [ContextReleaser] (ReleaseContext(ctx)) and
+// [LossNotifier] (Lost() / Err()), with the helpers [ReleaseContext],
+// [Lost] and [LostErr] that work on any Holder.
+//
 // The interface deliberately stays minimal — `Acquire(ctx, name)`
 // returning a `Holder` with `Release()`. Anything richer (options,
 // fencing tokens, auto-renewal, max-concurrent, sweep) lives on the
@@ -72,6 +81,12 @@ type Locker interface {
 type Holder interface {
 	// Release frees the lock. Idempotent — calling Release more than
 	// once on the same Holder returns nil after the first call.
+	//
+	// Release takes no context and never depends on one: backends that
+	// do I/O to release run it on their own background context bounded
+	// by [ReleaseTimeout] (the release rule). Holders that also accept
+	// a context implement [ContextReleaser]; holders that can notice a
+	// lost lock while held implement [LossNotifier].
 	Release() error
 }
 

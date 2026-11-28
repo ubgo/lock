@@ -152,11 +152,7 @@ func acquireSlot(ctx context.Context, cli *clientv3.Client, name string, cfg con
 		_, _ = cli.Put(ctx, mutex.Key(), "trace:"+traceID, clientv3.WithLease(session.Lease()))
 	}
 
-	return &Holder{
-		session: session,
-		mutex:   mutex,
-		token:   token,
-	}, nil
+	return newHolder(session, mutex, token), nil
 }
 
 // outcomeFor maps an Acquire error into the stable Outcome string.

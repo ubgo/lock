@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- A release no longer depends on a context that may have ended. `Release()` runs on its own background context bounded by 5s; `ReleaseContext(ctx)` (and `Group.ReleaseContext`, `WithLock`) runs the release statement on a context detached from ctx and bounded by 5s, returns the real result when ctx was already done, and stops waiting (the release finishes in the background) if ctx ends mid-release. The `AsLocker` adapter's `Release()` no longer uses the context passed to `Acquire`. Before, such a release failed and the lease stayed held until its TTL.
+
+### Added
+
+- The `AsLocker` adapter forwards `Lost`, `Err` and `ReleaseContext`, so `github.com/ubgo/lock.Lost` and `lock.ReleaseContext` work through it.
+
 ### Changed
 
 - Docs: pglock is described as not reentrant in the comparison table; a release with an already-ended context leaves the lease until its TTL.

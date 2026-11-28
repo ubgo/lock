@@ -60,7 +60,7 @@ Both are single-host advisory locks. The trade-off:
 
 | | `ubgo/flock` | `ubgo/filelock` |
 |---|---|---|
-| Mechanism | `flock(2)` / `LockFileEx` (kernel) | Sentinel file with `O_EXCL` (userspace) |
+| Mechanism | `flock(2)` / `LockFileEx` (kernel) | Exclusively created marker file (userspace) |
 | Crash recovery | Kernel — instant on process exit | PID liveness probe + stale window + Sweep |
 | Stale-marker risk | None — kernel garbage-collects fds | Recoverable but visible until reclaimed |
 | Operator visibility | No marker body | Rich marker file with PID/host/strategy/etc. |
@@ -104,7 +104,7 @@ to tune** — the OS does the bookkeeping for you.
 | `Factory.AsLocker() lock.Locker` / `Lock.AsLocker()` | Backend-agnostic interface. |
 | `Holder.Release() error` | Idempotent. Kernel also releases on process exit. The lock file is kept. |
 | `Holder.Path() string` | Lock file path. |
-| `Holder.Token() uint64` | Fencing token from the per-name sidecar `<dir>/<name>.fence`; strictly rising in singleton mode, may repeat in semaphore mode; 0 if the sidecar could not be written. |
+| `Holder.Token() uint64` | Fencing token from the per-name sidecar `<dir>/<name>.fence`, bumped under an advisory lock on `<name>.fence.guard`: unique and strictly rising per name, in semaphore mode too. Never 0: if the sidecar cannot be read, parsed or written, Acquire drops the lock and returns the error. |
 | `WithDir(dir)` | Default `os.TempDir()`. Created with `MkdirAll` on Acquire. |
 | `WithMaxConcurrent(n)` | Semaphore mode: up to `n` holders, slot files `<dir>/<name>.<slot>.lock`. Default 1. Every caller of a name must pass the same `n`. |
 | `WithLogger`, `WithMetrics`, `WithSpanStarter`, `WithTraceIDExtractor` | Observability hooks (see [`docs/design/observability.md`](../docs/design/observability.md)). The trace ID only appears in log lines: flock has no marker body. |

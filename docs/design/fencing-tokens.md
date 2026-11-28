@@ -77,12 +77,12 @@ A's write is no-op'd at the consumer. Correctness preserved.
 
 | Backend | Token source | Monotonicity scope |
 |---|---|---|
-| `filelock` | Per-name sidecar `<dir>/<name>.fence` (text counter, INCR-via-rename) | Per-name; strict in singleton, best-effort in semaphore |
-| `redislock` | Redis `INCR <prefix>:<name>:fence` | Per-name; strict (Redis serializes INCR on a single key) |
+| `filelock` | Per-name sidecar `<dir>/<name>.fence` (text counter, read-increment-rename under an advisory lock on `<name>.fence.guard`) | Per-name; strict, in singleton and semaphore mode |
+| `redislock` | Lua script on `<prefix>:<name>:fence`: `max(INCR, server TIME in µs)` | Per-name; strict (Redis runs the script atomically on one key); keeps rising if the counter key is lost, as long as the server clock does not go back |
 | `etcdlock` | etcd revision at which the lock was won (header revision of the TryLock response = create revision of the holder's key) | **Global** — monotonic across the entire etcd cluster |
 | `pglock` | `txid_current()` on the holder's session at Acquire; kept only in the `Holder`, stored nowhere else | Per Postgres instance; rises, but not per name and not checkable by another transaction |
 | `pgleaselock` | `fence` column of the lease row: +1 on every successful take, kept on Release | Per-name (per slot in semaphore mode); strict; checkable in any transaction (`VerifyTx`) |
-| `flock` | Per-name sidecar `<dir>/<name>.fence`, bumped after the kernel lock is taken (same approach as filelock) | Per-name; strict in singleton, best-effort in semaphore |
+| `flock` | Per-name sidecar `<dir>/<name>.fence`, bumped after the kernel lock is taken, under an advisory lock on `<name>.fence.guard` (same approach as filelock) | Per-name; strict, in singleton and semaphore mode |
 | `memlock` | Per-name `atomic.Uint64` | Per-name; strict |
 
 ## Checking the fence where you write (pgleaselock)
@@ -101,28 +101,19 @@ return tx.Commit()
 
 While the transaction is open the row is locked `FOR SHARE`, so a takeover is refused until it ends. A paused holder that wakes after someone else took the lease gets `ErrLockLost` and its writes never commit. A process that has only the key and the token can do the same check with `Factory.VerifyTx(ctx, tx, key, fence)`.
 
-## Strict vs best-effort
+## Strict monotonicity
 
-**Strict monotonicity**: every successful Acquire returns a token
-strictly greater than every previous successful Acquire's token
-for the same name. No two Acquires ever return the same token.
+Every successful Acquire returns a token strictly greater than every previous successful Acquire's token for the same name (for etcdlock: for the whole cluster). No two Acquires ever return the same token, in semaphore mode too: filelock and flock bump their sidecar under a guard lock, redislock runs one atomic script, pgleaselock bumps the row in its statement, and pglock's `txid_current()` is unique per instance. (filelock and flock before this fix bumped the sidecar without a lock and could hand two slot holders the same token.)
 
-**Best-effort monotonicity**: tokens are usually monotonic, but
-under contention two near-simultaneous Acquires may see the
-same prior fence value and write the same new value, returning
-the same token to two holders.
+Limits, per backend:
 
-`filelock` and `flock` in semaphore mode (n>1) are best-effort because multiple slots concurrently increment the per-name fence file without atomic synchronization. Singleton mode is strict because only one Acquire is in progress at a time per name (for filelock, as long as no two processes take over the same stale marker at once).
+- **filelock / flock**: the sidecar is not fsynced on every Acquire. It survives process crashes; after a host power loss it can be older than the last token handed out. Every holder of that host is gone then, but a downstream that persisted a higher token rejects the next ones until the counter passes it.
+- **redislock**: the counter key has no TTL but can be lost (eviction under `maxmemory`, a flush, a failover before the last write was replicated). The script then rebuilds it from the server clock in microseconds, which is above every earlier token as long as the clock (the new primary's, after a failover) has not gone back, and no more than a million locks of one name were taken per second for long enough to push the counter past the clock. Tokens therefore look like microsecond timestamps, not small counters.
+- **pglock**: per instance, not per name, and stored nowhere: nobody but the holder can check it.
 
-### A token of zero
+### Never zero
 
-`filelock`, `flock`, `redislock` and `pglock` take the token in a second step after the lock is won. If that step fails (fence file unwritable, `INCR` or `txid_current()` error), the Holder is still returned and `Token()` is 0: treat 0 as "no fence for this acquire". `memlock`, `pgleaselock` and `etcdlock` never return 0 for a successful Acquire. A redislock counter key lost in Redis (failover, eviction, flush) restarts at 1.
-
-If your downstream consumer uses `>=` (i.e. accepts equal
-tokens), best-effort is fine — concurrent writes from two
-holders both succeed, which is the semaphore semantics. If your
-consumer uses `>` (strictly greater), best-effort can falsely
-reject a legitimate concurrent writer.
+No backend returns a Holder with token 0. filelock, flock, redislock and pglock take the token in a second step after the lock is won; if that step fails (fence sidecar unreadable, corrupt or unwritable, the fence script or `txid_current()` errors), Acquire gives the lock back and returns the error. A corrupt sidecar is reported, never silently reset to 1.
 
 ## etcdlock's global monotonicity
 
@@ -139,7 +130,7 @@ fence tokens are totally ordered. Useful for downstream
 consumers that need to merge writes from multiple resources
 into a globally-ordered stream.
 
-This is a stronger guarantee than per-name INCR (Redis) or
+This is a stronger guarantee than a per-name counter (Redis) or
 per-name sidecar (filelock).
 
 ## When fencing matters

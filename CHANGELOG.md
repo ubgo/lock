@@ -12,6 +12,20 @@ each module also has its own per-module CHANGELOG.
 
 ## [Unreleased]
 
+### Added
+
+- Root module: the release rule, written once on `lock.ReleaseTimeout` (5s): `Release()` never depends on a context, `ReleaseContext(ctx)` bounds the wait but always attempts the release on a detached, bounded context. Optional interfaces `lock.ContextReleaser` and `lock.LossNotifier` (`Lost()` / `Err()`) with helpers `lock.ReleaseContext(ctx, h)`, `lock.Lost(h)` and `lock.LostErr(h)`, so code written against `lock.Holder` can release with a context and learn of a lost lock on every backend that supports it. Backends satisfy the interfaces structurally and do not need this root version.
+- `pglock`, `etcdlock`, `redislock`: `Holder.Lost()` / `Holder.Err()` (see each module's CHANGELOG).
+
+### Fixed
+
+- `filelock`: `Release` deletes only its own marker (owner id, checked under a kernel-locked guard file), exactly one caller takes over a stale marker, markers appear complete (hard-link create), and fencing tokens are unique in semaphore mode and never 0. See `filelock/CHANGELOG.md`.
+- `flock`: fencing tokens are unique in semaphore mode and never 0.
+- `redislock`, `pglock`, `pgleaselock`, `etcdlock`: a release with a context that has already ended (a job that hit its deadline, `WithLock`, `AsLocker`, gocronlock) frees the lock instead of leaving it until its TTL or failing.
+- `redislock`: tokens keep rising if the fence counter key is lost (seeded from the server clock), and are never 0.
+- `pglock`: tokens are never 0.
+- `contrib/gocronlock`: `Unlock(ctx)` passes its ctx to the holder's `ReleaseContext` when it has one (the network backends' adapters), under the release rule; before, it ignored ctx and the adapter released with the context captured at `Lock`.
+
 ### Fixed
 
 - `flock`: `Release` no longer deletes the lock file. Deleting it after unlocking let a process that had just opened the file lock the old, unlinked inode while the next caller created and locked a new file at the same path, so two (or more) holders ran at once under contention; a new test reproduces it. Lock files now stay in the directory (one empty file per name and slot).

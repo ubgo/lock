@@ -21,8 +21,8 @@ the singleton.
 **The family deliberately doesn't expose `IsLocked()`** — it
 collapses to a single atomic call:
 
-- `filelock` / `flock`: atomic `O_CREATE|O_EXCL` → either you
-  win or you see ErrLocked. No check-then-take.
+- `filelock`: the marker is written to a temp file and hard-linked into place (`link(2)` fails if the marker exists) → either you win or you see ErrLocked. No check-then-take. Replacing an existing (stale) marker is a check-then-act, so it runs under the marker's guard lock (see "filelock: takeover, release and the guard" below).
+- `flock`: a non-blocking `flock(2)` / `LockFileEx` on the lock file.
 - `redislock`: atomic `SET NX EX` in one round-trip.
 - `pglock`: `pg_try_advisory_lock()` is atomic.
 - `etcdlock`: `concurrency.Mutex.TryLock` is atomic.
@@ -32,21 +32,27 @@ porting guide is in [`docs/migration.md`](../migration.md).
 
 ## NFS / shared filesystem races
 
-`O_CREATE|O_EXCL` is atomic on **local** filesystems. On NFSv2/v3
-with certain server configurations, it's not — two clients can
-both see "file does not exist" and both create it.
+filelock's guarantees rest on three things the filesystem must give every participant: an atomic exclusive create (`link(2)`, or `O_CREATE|O_EXCL` where hard links are missing), an atomic `rename(2)` that replaces the target, and advisory locks (`flock(2)` / `LockFileEx`, used for the `.guard` files) that every process sees. Local filesystems (ext4, xfs, btrfs, APFS, NTFS) give all three.
 
-NFSv4 fixed this for most configurations, but corner cases remain:
+Network filesystems do not reliably give them together:
 
-- Some Linux distros disable NFSv4 by default.
-- macOS NFS support is partial.
-- Windows network shares (SMB) do their own thing.
+- `O_CREATE|O_EXCL` is not atomic on NFSv2/v3 with some server configurations; `link(2)` is the classic NFS-safe exclusive create, but its reply can be lost and retried, so a client may see EEXIST for its own link.
+- Linux NFS clients emulate `flock(2)` with byte-range (`fcntl`) locks coordinated through NLM / NFSv4, so guard locks may work across clients there; this is not tested here. macOS and BSD NFS clients keep `flock(2)` local to the client, so two hosts would each hold the guard.
+- SMB shares do their own thing for locks and hard links.
 
-**Recommendation**: don't use `filelock` or `flock` on NFS / SMB.
-Use a distributed backend (`redislock`, `pglock`, `etcdlock`).
-Filelock's `StaleStrategyTimeOnly` mode helps if you must use NFS,
-because it skips the PID probe (which is host-local and meaningless
-on shared filesystems anyway).
+**Recommendation**: don't use `filelock` or `flock` on NFS / SMB. Use a distributed backend (`redislock`, `pglock`, `pgleaselock`, `etcdlock`). filelock's `StaleStrategyTimeOnly` skips the PID probe (host-local and meaningless on a shared filesystem), but it does not make the guard locks work across hosts.
+
+## filelock: takeover, release and the guard
+
+Every marker carries a random 128-bit `owner` id written by the acquire that created it, and has a guard file next to it (`<name>.lock.guard`, `<name>.<slot>.lock.guard`). Three steps read a marker and then act on it; all three hold an exclusive advisory kernel lock on the guard while they do:
+
+- **Stale takeover**: read the marker, judge it stale, rename a fresh marker over it. Of many callers that find the same stale marker at once, the first to get the guard replaces it; the others get the guard afterwards, read the winner's fresh marker and return `ErrLocked`. Exactly one wins, across goroutines and processes (both are tested).
+- **Release**: read the marker, delete it only if its `owner` is this Holder's. A Holder whose marker was taken over (a stale window shorter than its run) finds another owner, leaves the file alone and returns `ErrLockLost`.
+- **Sweep**: read the marker, judge it stale, delete it.
+
+An existing marker changes only under its guard, so what was judged is exactly what is replaced or deleted. Creating a marker where none exists needs no guard. The guard is held for a few system calls; the kernel drops it if the process dies, so a crash never leaves it held. Waits for a busy guard are bounded (Acquire by its ctx, Release by 5s). Guard files stay on disk: deleting one while it is in use would let two processes lock two different files at the same path, exactly as for flock lock files. Do not delete `*.guard` files of names in use.
+
+All processes sharing a directory must run a filelock version with the guard: an older version takes over and deletes markers without it.
 
 ## PID reuse
 
@@ -75,26 +81,7 @@ those platforms, PID reuse can cause spurious ErrLocked. The
 
 ## Sweep races
 
-`Factory.Sweep(ctx)` walks `<dir>/*.lock` and removes stale
-markers. Race: between Sweep's "is this stale?" check and the
-`os.Remove`, another process could rename a fresh marker into
-place. Sweep would delete it.
-
-**Mitigation**: Sweep does a **double read** — read once, run
-the staleness check, read again, only `os.Remove` if the
-second read shows the same PID and acquired time. This catches
-the obvious race.
-
-It's not perfectly race-free without `flock(2)` advisory locking
-on the sweep operation itself (which we'd add via filelock's
-own `flock` integration in a future version). The bounded
-mistakes Sweep can make are:
-
-- Remove a fresh marker → next Acquire creates a new one. No
-  correctness loss.
-- Skip a stale marker → next Sweep gets it. Eventually consistent.
-
-Both are acceptable; we explicitly accept the tiny window.
+`Factory.Sweep(ctx)` walks `<dir>/*.lock` and removes stale markers. It reads, judges and removes each marker under that marker's guard (see above), so a takeover cannot rename a fresh marker into place between Sweep's check and its delete. A marker whose guard stays busy past ctx is skipped and picked up by the next Sweep. Guard files and fence sidecars are never removed.
 
 ## Redis SET-NX failover races
 
@@ -155,7 +142,7 @@ Postgres releases the lock when the SESSION ends. A's local
 view is stale until A's code happens to run a query that
 returns an error.
 
-**Mitigation**: shorter `tcp_keepalives_idle` so failed connections are detected fast. pglock's `Holder.Token()` (`txid_current()` at Acquire) is stored nowhere, so it cannot be checked by the database for you; `pgleaselock` stores its fence in a row and checks it inside your transaction (`VerifyTx`).
+**Mitigation**: pglock's Holder pings its session every `WithHealthCheck` interval (default 10s) and closes `Holder.Lost()` when the ping fails or the connection is closed, so A can stop at the next check; a shorter `tcp_keepalives_idle` makes dead connections fail faster. pglock's `Holder.Token()` (`txid_current()` at Acquire) is stored nowhere, so it cannot be checked by the database for you; `pgleaselock` stores its fence in a row and checks it inside your transaction (`VerifyTx`).
 
 ## flock: the lock belongs to the open file
 

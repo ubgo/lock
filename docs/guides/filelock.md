@@ -21,8 +21,7 @@
 
 - Multiple hosts need coordination — use `redislock`, `pglock`, or
   `etcdlock`.
-- You're on NFS / a flaky shared filesystem — use a distributed
-  backend; `O_EXCL` semantics aren't trustworthy across NFS clients.
+- You're on NFS / a flaky shared filesystem — use a distributed backend; exclusive create, rename and advisory locks (the `.guard` files) are not reliable across NFS clients.
 - You want kernel-level enforcement (the lock survives the process
   crash automatically without any markers) — use `flock` instead.
 - You want zero filesystem footprint — use a distributed backend.
@@ -58,22 +57,21 @@ When you call `Acquire`:
 
 1. **MkdirAll** the directory (idempotent). If your config-supplied
    dir doesn't exist, filelock creates it.
-2. Try **atomic creation** of the marker: `os.OpenFile(path, O_CREATE|O_EXCL|O_WRONLY, 0644)`.
-   The kernel guarantees this is atomic on local filesystems — only
-   one process can win.
-3. **Write the marker body** with identity (PID, pid_start, host,
-   acquired) and debug fields (strategy, stale_after, max_concurrent,
-   slot, trace_id).
-4. If creation fails because the marker already exists:
+2. **Write the marker** in full to a temp file in the same directory: identity (`owner` — a random 128-bit id of this acquire —, PID, pid_start, host, acquired) and debug fields (strategy, stale_after, max_concurrent, slot, trace_id).
+3. Try **atomic exclusive creation**: hard-link the temp file to `<name>.lock`. `link(2)` fails if the marker exists, so only one process can win, and the marker appears with its whole content (nobody reads a half-written marker). On a filesystem without hard links it falls back to `O_CREATE|O_EXCL` plus a write.
+4. If the marker already exists, take the marker's **guard** (an advisory kernel lock, `flock(2)` / `LockFileEx`, on `<name>.lock.guard`) and, while holding it:
    - **Read the existing marker** to get its identity.
-   - Run the [staleness algorithm](../design/crash-recovery.md#filelock):
-     PID liveness probe + optional time-window fallback.
-   - If stale → **rename a fresh marker** atomically over the old one
-     (POSIX rename is atomic, MoveFileEx is on Windows).
+   - Run the [staleness algorithm](../design/crash-recovery.md#filelock): PID liveness probe + optional time-window fallback.
+   - If stale → **rename a fresh marker** atomically over the old one (POSIX rename is atomic, MoveFileEx is on Windows).
    - If alive → return `ErrLocked`.
-5. **Bump the fence counter** in `<dir>/<name>.fence` for the
-   `Holder.Token()` value.
+
+   An existing marker only changes under its guard, so of many callers that find the same stale marker at once exactly one takes it over; the others then read the winner's marker and get `ErrLocked`.
+5. **Bump the fence counter** in `<dir>/<name>.fence` for the `Holder.Token()` value, under the guard `<name>.fence.guard`. If the counter cannot be read, parsed or written, the marker is removed again and Acquire returns the error: a Holder never has token 0.
 6. Return a `*Holder`. Its `Release` is idempotent.
+
+`Release` takes the marker's guard, reads the marker and deletes it only if its `owner` is this Holder's. If another process took the marker over (a stale window shorter than this run) or it was removed, `Release` leaves the file alone and returns `ErrLockLost`. The wait for the guard is bounded by 5s.
+
+The guard files (`*.lock.guard`, `*.fence.guard`) stay on disk next to the markers, like flock's lock files: do not delete them while the names are in use. The guarantees need a local filesystem with atomic link/rename/exclusive create and advisory locks that every participant sees (see [`races.md`](../design/races.md#nfs--shared-filesystem-races)), and every process sharing the directory must run a filelock version with the guard.
 
 ## API reference
 
@@ -115,9 +113,9 @@ err := filelock.WithLock(ctx, fl, func(ctx context.Context) error {
 
 | Method | Purpose |
 |---|---|
-| `Release() error` | Removes marker; idempotent. |
+| `Release() error` | Removes the marker if it is still this Holder's; `ErrLockLost` if it was taken over or removed; idempotent. |
 | `Path() string` | Marker file path. Useful for logging. |
-| `Token() uint64` | Monotonic fencing token (per-name sidecar counter). |
+| `Token() uint64` | Fencing token from the per-name sidecar counter: unique and strictly rising for the name (semaphore mode included), never 0. |
 
 ### Options
 
@@ -190,6 +188,7 @@ fields (informational only):
 
 ```
 # Identity — read by Acquire
+owner=6f1c2a9e0b7d4c3f8a5e1d2b3c4f5a6b
 pid=12345
 pid_start=2026-05-01T18:42:09Z
 host=worker-3.local
@@ -277,6 +276,7 @@ _ = locks.WithLock(ctx, "shopify-orders", shopifyOrders,
 ```sh
 $ cat /var/run/myservice/import-orders.lock
 # Identity — read by Acquire
+owner=6f1c2a9e0b7d4c3f8a5e1d2b3c4f5a6b
 pid=12345
 pid_start=2026-05-01T18:42:09Z
 host=worker-3.local
@@ -294,8 +294,7 @@ trace_id=4bf92f3577b34da6a3ce929d0e0e4736
 $ rm /var/run/myservice/import-orders.lock
 ```
 
-The next `Acquire` succeeds. There's no special unlock command —
-the marker file IS the lock state.
+The next `Acquire` succeeds. There's no special unlock command — the marker file IS the lock state. The holder that owned it gets `ErrLockLost` from its `Release`. Delete only the `.lock` file, never the `.guard` files.
 
 ### Monitoring stale-marker accumulation
 
@@ -315,7 +314,7 @@ See [`docs/flaws.md` §filelock](../flaws.md#filelock) for the full
 list. Highlights:
 
 - **Stale markers are visible** until reclaimed (mitigation: Sweep).
-- **NFS races** — `O_EXCL` not always atomic across NFS clients.
+- **NFS is not supported** — exclusive create, rename and the `.guard` advisory locks are not reliable across NFS clients.
 - **PID-reuse detection only on Linux** (other platforms trust the
   alive answer; mitigation: `WithStaleAfter`).
 - **Semaphore mode requires `n` to agree** across all callers.

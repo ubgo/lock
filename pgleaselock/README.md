@@ -225,7 +225,7 @@ Every Acquire, Extend and Release is a write, so each uses a transaction id, lik
 - **Crash recovery waits for the TTL.** A dead holder's lease stays until it expires; `pglock` releases instantly on session end.
 - **An open fenced transaction blocks takeover**, even after expiry, and makes the holder's own `Extend`/`Release` wait. Keep such transactions short.
 - **Not reentrant.** Acquiring a held name again returns `ErrLocked`, in the same process too.
-- **Release needs a live context.** `ReleaseContext(ctx)` (and `WithLock`, and the `AsLocker` adapter, which uses the Acquire ctx) runs the release statement with that ctx; if it has already ended, the statement does not run, the error is returned, and the lease stays until its TTL. The Holder counts as released and cannot retry.
+- **Release does not need a live context.** `Release()` runs on its own background context bounded by 5s (`lock.ReleaseTimeout`, the library-wide release rule). `ReleaseContext(ctx)` (and `WithLock`, which releases with the ctx it was given) runs the release on a context detached from ctx and bounded the same way, so an ended ctx — a job that ran until its deadline — still frees the lock; ctx only bounds how long the caller waits (if it ends mid-release, the call returns `ctx.Err()` and the release finishes in the background). The `AsLocker` adapter's `Release()` follows the same rule and also exposes `ReleaseContext`, `Lost` and `Err`, so `lock.ReleaseContext(ctx, h)` and `lock.Lost(h)` work through `lock.Locker`.
 - **One table, one clock.** Every process sharing a table must use the same table name and the same clock.
 
 ## Testing your code that uses pgleaselock

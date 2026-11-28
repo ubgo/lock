@@ -53,14 +53,14 @@ Built on top of `go.etcd.io/etcd/client/v3/concurrency`:
 
 Acquire is not reentrant: a second Acquire of a held name, from the same process too, gets a new session and returns `ErrLocked`. `TryLock` does not queue, so there is no fairness between callers.
 
-The session's lease is auto-keep-alived by the etcd client until `Release`. If the holder process crashes (or partitions away from the etcd cluster long enough), the lease expires after the TTL and etcd deletes the holder's key automatically — the next Acquire wins. The Holder is not told when that happens; use the fencing token where you write. `Release` unlocks and revokes the lease (with `ReleaseContext(ctx)`, the unlock uses ctx; the revoke uses its own timeout).
+The session's lease is auto-keep-alived by the etcd client until `Release`. If the holder process crashes (or partitions away from the etcd cluster long enough), the lease expires after the TTL and etcd deletes the holder's key automatically — the next Acquire wins. When the session ends while the lock is held (lease expired or revoked, client closed), the Holder closes `Holder.Lost()` and `Holder.Err()` wraps `etcdlock.ErrLockLost`; a revoke or expiry is noticed at the next keepalive response (about every TTL/3), a partition about one TTL after the last successful keepalive. Use the fencing token where you write. `Release` unlocks and revokes the lease and returns `ErrLockLost` after a loss. `Release()` runs on its own background context bounded by 5s (`lock.ReleaseTimeout`, the library-wide release rule). `ReleaseContext(ctx)` (and `WithLock`, which releases with the ctx it was given) runs the release on a context detached from ctx and bounded the same way, so an ended ctx — a job that ran until its deadline — still frees the lock; ctx only bounds how long the caller waits (if it ends mid-release, the call returns `ctx.Err()` and the release finishes in the background). The `AsLocker` adapter's `Release()` follows the same rule and also exposes `ReleaseContext`, `Lost` and `Err`, so `lock.ReleaseContext(ctx, h)` and `lock.Lost(h)` work through `lock.Locker`.
 
 ## Why etcdlock vs the rest of the family?
 
 | | This module | redislock | pglock |
 |---|---|---|---|
 | Consistency | ✅ Raft (CP) | weakly (AP) | ACID via single primary |
-| Fencing tokens | etcd revision (globally monotonic) | Per-name INCR | `txid_current()` at acquire (not stored) |
+| Fencing tokens | etcd revision (globally monotonic) | Per-name counter with a server-clock floor | `txid_current()` at acquire (not stored) |
 | Need extra infra | etcd cluster | Redis | Postgres |
 | TTL to tune | yes | yes | none (session) |
 
@@ -82,6 +82,8 @@ unambiguous.
 | `Factory.AsLocker() lock.Locker` / `Lock.AsLocker()` | Backend-agnostic. |
 | `Holder.Release() error` / `Holder.ReleaseContext(ctx) error` | Idempotent. Unlock + revoke the lease. Lease also expires on TTL. |
 | `Holder.Token() uint64` | etcd revision at which the lock was won (globally monotonic fence). |
+| `Holder.Lost() <-chan struct{}` / `Holder.Err() error` | Closed when the session ends while held (`lock.LossNotifier`). |
+| `Holder.LeaseID() clientv3.LeaseID` | The lease the lock key is attached to. |
 | `Holder.Key() string` | Underlying etcd key. |
 | `WithTTL(d)` | Lease TTL. Default 30s. Values below 5s are raised to 5s; whole seconds. |
 | `WithKeyPrefix(s)` | Default `/ubgo/etcdlock`. Keys are `<prefix>/<name>/<lease-id>` (`<prefix>/<name>/<slot>/<lease-id>` in semaphore mode). |
@@ -106,7 +108,7 @@ return err
 ### Globally-monotonic fencing
 
 etcd's revision is monotonic across the entire etcd cluster
-— a stronger guarantee than per-name INCR. Useful for downstream
+— a stronger guarantee than a per-name counter. Useful for downstream
 "reject stale write" patterns where multiple lock names need to be
 totally ordered:
 

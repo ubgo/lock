@@ -21,16 +21,16 @@ func (l *Lock) AsLocker() lock.Locker {
 type factoryAdapter struct{ f *Factory }
 
 func (a factoryAdapter) Acquire(ctx context.Context, name string) (lock.Holder, error) {
-	return adapt(ctx, func() (*Holder, error) { return a.f.Acquire(ctx, name) })
+	return adapt(func() (*Holder, error) { return a.f.Acquire(ctx, name) })
 }
 
 type lockAdapter struct{ l *Lock }
 
 func (a lockAdapter) Acquire(ctx context.Context, _ string) (lock.Holder, error) {
-	return adapt(ctx, func() (*Holder, error) { return a.l.Acquire(ctx) })
+	return adapt(func() (*Holder, error) { return a.l.Acquire(ctx) })
 }
 
-func adapt(ctx context.Context, fn func() (*Holder, error)) (lock.Holder, error) {
+func adapt(fn func() (*Holder, error)) (lock.Holder, error) {
 	h, err := fn()
 	if err != nil {
 		if isLocked(err) {
@@ -38,14 +38,22 @@ func adapt(ctx context.Context, fn func() (*Holder, error)) (lock.Holder, error)
 		}
 		return nil, err
 	}
-	return holderAdapter{h: h, ctx: ctx}, nil
+	return holderAdapter{h: h}, nil
 }
 
+// holderAdapter bridges *Holder into lock.Holder. Release follows the
+// library-wide rule (its own bounded background context), so a
+// release no longer depends on the context passed to Acquire, which
+// may have ended by then. ReleaseContext, Lost and Err are forwarded,
+// so lock.ReleaseContext and lock.Lost work through the adapter.
 type holderAdapter struct {
-	h   *Holder
-	ctx context.Context
+	h *Holder
 }
 
-func (a holderAdapter) Release() error {
-	return a.h.ReleaseContext(a.ctx)
-}
+func (a holderAdapter) Release() error { return a.h.Release() }
+
+func (a holderAdapter) ReleaseContext(ctx context.Context) error { return a.h.ReleaseContext(ctx) }
+
+func (a holderAdapter) Lost() <-chan struct{} { return a.h.Lost() }
+
+func (a holderAdapter) Err() error { return a.h.Err() }

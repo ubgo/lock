@@ -33,19 +33,16 @@ func (h *Holder) Path() string {
 }
 
 // Token returns the monotonic fencing token assigned at Acquire.
-// Backed by a per-name sidecar counter (`<dir>/<name>.fence`)
-// incremented atomically on every successful Acquire.
+// Backed by a per-name sidecar counter (`<dir>/<name>.fence`) bumped
+// once per successful Acquire while holding an exclusive advisory
+// lock on `<dir>/<name>.fence.guard`, so tokens are unique and
+// strictly rising across all Acquires of a name, in singleton and
+// semaphore mode alike — see [docs/design/fencing-tokens.md].
 //
-// Strict monotonicity in singleton mode (the kernel's flock holds
-// the marker file exclusively while we bump). Best-effort in
-// semaphore mode, where multiple slot acquires concurrently
-// increment the same per-name counter without explicit
-// synchronization — see [docs/design/fencing-tokens.md] for the
-// full discussion.
-//
-// A token of zero means the fence sidecar could not be read or
-// written (operator-visible: corrupt fence file, unwritable
-// directory). Treat zero as "fencing disabled for this acquire."
+// A token is never zero: if the sidecar cannot be read, parsed or
+// written, Acquire drops the lock and returns the error. The counter
+// is not fsynced, so after a host power loss it can be older than the
+// last token handed out.
 func (h *Holder) Token() uint64 {
 	return h.token
 }

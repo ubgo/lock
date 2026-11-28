@@ -168,18 +168,31 @@ func (h *Holder) VerifyTx(ctx context.Context, tx *sql.Tx) error {
 // lease, or [ErrLeaseExpired] when it had lapsed before Release (the
 // lease is cleared anyway): in both cases the work done under it may
 // not have been exclusive the whole time.
+//
+// Release takes no context: it runs on its own background context
+// bounded by 5s (the library-wide release rule, see the root
+// package's ReleaseTimeout).
 func (h *Holder) Release() error {
 	return h.ReleaseContext(context.Background())
 }
 
-// ReleaseContext is Release with ctx threaded through the statement.
+// ReleaseContext is Release with ctx bounding how long the caller
+// waits. The statement runs on a context detached from ctx and bounded
+// by 5s, so an ended ctx (a job that ran until its deadline) still
+// ends the lease: when ctx is already done, ReleaseContext waits for
+// the release and returns its result; when ctx ends while the release
+// runs, it returns ctx.Err() and the release finishes in the
+// background.
 func (h *Holder) ReleaseContext(ctx context.Context) error {
 	if !h.released.CompareAndSwap(false, true) {
 		return nil
 	}
 	close(h.releasedCh)
 	h.stopRenew()
+	return runRelease(ctx, h.release)
+}
 
+func (h *Holder) release(ctx context.Context) error {
 	var wasLive bool
 	err := h.db.QueryRowContext(ctx, fmt.Sprintf(releaseSQL, h.table, clockExpr("$3")),
 		h.key, int64(h.fence), h.cfg.now()).Scan(&wasLive) //nolint:gosec // fence fits bigint

@@ -64,8 +64,8 @@ descriptor**. The lock is automatically released when:
   the lock is still recorded. Mitigation: tune
   `tcp_keepalives_idle` / `tcp_keepalives_interval` Postgres
   settings.
-- Your code keeping a Holder around after the underlying connection reset. The Holder is not told; Holder.Release then returns an error, but your code may have done un-protected work since the disconnect. Mitigation: `pgleaselock`, whose fence is checked inside your own transaction (`VerifyTx`).
-- A Release whose statement fails (for example its ctx is already cancelled) closes the connection instead of returning it to the pool, so the session ends and the lock is dropped; the error is still returned.
+- Your code keeping a Holder around after the underlying connection reset. The Holder pings its session every `WithHealthCheck` interval (default 10s) and closes `Holder.Lost()` (with `Holder.Err()` wrapping `ErrLockLost`) when the ping fails or the connection is closed; `Release` then returns `ErrLockLost`. Between the reset and the next check your code may still do un-protected work. Mitigation for writes: `pgleaselock`, whose fence is checked inside your own transaction (`VerifyTx`).
+- Release runs `pg_advisory_unlock` on its own context bounded by 5s (detached from the caller's ctx, so an ended ctx still unlocks). If the statement still fails, the connection is closed instead of being returned to the pool, so the session ends and the lock is dropped; the error is still returned.
 
 ## pgleaselock
 
@@ -130,8 +130,7 @@ holders never lose the lock.
 
 Release happens when:
 
-- You call `Holder.Release` — `concurrency.Mutex.Unlock(ctx)`
-  + `session.Close()` (revokes the lease).
+- You call `Holder.Release` — `concurrency.Mutex.Unlock` plus a revoke of the lease, both on a context detached from the caller's and bounded by 5s.
 - The lease expires — etcd deletes the lock key. Lease expires
   when the keepalive stops (process death, network partition).
 
@@ -146,21 +145,19 @@ Release happens when:
 
 **Failure modes etcdlock does NOT handle:**
 
-- A partition that lasts longer than TTL: the holder still
-  thinks it holds the lock; the cluster has reclaimed it.
-  When the partition heals, the holder's writes (with stale
-  mod_revision) need to be rejected by downstream consumers.
-  This is what `Holder.Token()` is for.
+- A partition that lasts longer than TTL: the cluster reclaims the lock; the client gives up on the lease about one TTL after its last successful keepalive and then closes `Holder.Lost()`. Until then the holder still thinks it holds the lock, so its writes (with a stale revision) need to be rejected by downstream consumers. This is what `Holder.Token()` is for.
 
 ### Auto-keepalive details
 
 Acquire grants a lease with the Acquire context, then starts a `concurrency.Session` on it whose keepalive runs on a context that is never cancelled: the lease is renewed (the etcd client sends a keepalive about every TTL/3) until `Release` closes the session, even after the context passed to Acquire has ended. As long as the client process is alive AND can reach etcd, the lease stays alive.
 
-When the keepalive stops for good (the lease expired or was revoked, the client was closed), the session's `Done()` channel closes. etcdlock does not surface this on `*Holder`: the holder is not told that its lock is gone. Use the fencing token where you write.
+When the keepalive stops for good (the lease expired or was revoked, the client was closed), the session's `Done()` channel closes, and the Holder closes `Holder.Lost()` with `Holder.Err()` wrapping `ErrLockLost`. A revoke or expiry is noticed at the next keepalive response (about every TTL/3). `Release` does not close `Lost()`; after a loss it returns `ErrLockLost`. Use the fencing token where you write.
 
 ## filelock
 
 The richest mechanism, with three layers:
+
+Whichever layer decides that a marker is stale, the takeover (re-read, judge, rename a fresh marker over it) runs under an advisory kernel lock on the marker's `.guard` file, so exactly one of several callers that find the same stale marker takes it over. See [`races.md`](./races.md#filelock-takeover-release-and-the-guard).
 
 ### Layer 1: PID liveness probe (the primary signal)
 
@@ -215,9 +212,7 @@ defense for cases where the OS won't tell us about the PID
 
 ### Layer 3: Sweep
 
-`Factory.Sweep(ctx)` walks `<dir>/*.lock` and runs the staleness
-check on every marker. Markers whose holders are dead get
-removed — even if Acquire never gets called for that name.
+`Factory.Sweep(ctx)` walks `<dir>/*.lock` and runs the staleness check on every marker, under the marker's guard lock (see [`races.md`](./races.md#filelock-takeover-release-and-the-guard)). Markers whose holders are dead get removed — even if Acquire never gets called for that name.
 
 This catches markers that pile up during semaphore-mode crashes
 (slot 2 crashed but everyone's been acquiring slot 0, so slot 2's
@@ -252,6 +247,8 @@ over." Subtleties depend on the strategy:
 - `PIDOnly`: time never consulted.
 - `TimeOnly`: time always consulted. If shorter than your job's
   healthy run time → parallel execution.
+
+When that happens, the still-running holder's `Release` checks the marker's `owner` id under the marker's guard, finds the new holder's id, leaves the marker alone and returns `ErrLockLost`: it no longer deletes the new holder's marker, so a third process cannot get in. The two runs still overlapped; size the window well above the longest healthy run.
 
 See [`flaws.md`](../flaws.md#withstaleafter-is-easy-to-misuse) for the foot-gun walkthrough with concrete
 timestamps.

@@ -73,8 +73,13 @@ func TestReleaseAfterMarkerGone(t *testing.T) {
 	if err := os.Remove(h.Path()); err != nil {
 		t.Fatal(err)
 	}
+	// The marker is gone, so the lock was not ours to the end: Release
+	// reports it and touches nothing.
+	if err := h.Release(); !errors.Is(err, filelock.ErrLockLost) {
+		t.Fatalf("Release with missing marker = %v, want ErrLockLost", err)
+	}
 	if err := h.Release(); err != nil {
-		t.Fatalf("Release with missing marker should be a no-op, got %v", err)
+		t.Fatalf("second Release = %v, want nil", err)
 	}
 }
 

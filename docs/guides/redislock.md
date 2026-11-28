@@ -1,7 +1,7 @@
 # redislock — guide
 
 > Redis-backed distributed advisory lock. Atomic SET NX EX +
-> Lua-guarded release. Fencing tokens via INCR. Single-master scope
+> Lua-guarded release. Fencing tokens from a per-name counter with a server-clock floor. Single-master scope
 > (Sentinel-friendly); not Redlock.
 
 ## When to use redislock
@@ -71,7 +71,7 @@ Two Redis primitives, combined:
    server.
 3. **Extend**: a Lua script that runs `if GET key == myvalue then
    PEXPIRE`. Same guard, for periodic lease renewal.
-4. **Token**: a separate `INCR <prefix>:<name>:fence` after Acquire — gives you a monotonic uint64 per lock name (shared by all slots in semaphore mode).
+4. **Token**: a Lua script on `<prefix>:<name>:fence` after Acquire that stores and returns the larger of `INCR` and the Redis server clock in microseconds — a per-name uint64 shared by all slots in semaphore mode, strictly rising, and still rising if the counter key is lost (eviction, flush, failover before replication) as long as the server clock does not go back. Tokens therefore look like microsecond timestamps. If the script fails, Acquire deletes the lock key again and returns the error: a Holder never has token 0.
 
 ### Crash recovery
 
@@ -97,8 +97,9 @@ err := locks.WithLock(ctx, "name", func(ctx context.Context) error {
 })
 
 // Holder methods
-holder.Release()                        // Lua-guarded delete
-holder.ReleaseContext(ctx)              // Like Release with explicit ctx
+holder.Release()                        // Lua-guarded delete, on its own 5s-bounded context
+holder.ReleaseContext(ctx)              // ctx bounds the wait; an ended ctx still frees the lock
+<-holder.Lost()                         // closed when Extend finds the lock gone; holder.Err() is ErrLockLost
 err := holder.Extend(ctx)               // Bump TTL back to full duration
 token := holder.Token()                 // Per-name fencing token
 key := holder.Key()                     // Underlying Redis key
@@ -123,10 +124,10 @@ The client must implement both `redis.Scripter` and `redis.Cmdable` (`*redis.Cli
 | Error | When |
 |---|---|
 | `ErrLocked` | Lock held by another holder (every slot, in semaphore mode). Also on a second Acquire of a name the same process holds: not reentrant. `AsLocker` returns `lock.ErrLocked` instead. |
-| `ErrLockLost` | Release/Extend found the key no longer holds our value (TTL expired or stolen). |
-| other | Redis errors are wrapped (`redislock: setnx: …`, `redislock: release: …`). `Extend` after `Release` returns a plain error. A Release whose ctx is already cancelled fails without deleting the key, which then stays until its TTL. |
+| `ErrLockLost` | Release/Extend found the key no longer holds our value (TTL expired or stolen). An `Extend` that finds it also closes `Holder.Lost()`. |
+| other | Redis errors are wrapped (`redislock: setnx: …`, `redislock: release: …`). `Extend` after `Release` returns a plain error. `Release` runs on its own background context bounded by 5s (`lock.ReleaseTimeout`); `ReleaseContext(ctx)` runs the script on a context detached from ctx and bounded the same way, so an ended ctx still deletes the key (if ctx ends mid-release, the call returns `ctx.Err()` and the release finishes in the background). |
 
-`Token()` is 0 when the `INCR` on the fence key failed after the lock was won. The fence key has no TTL; if Redis loses it (failover before replication, eviction, flush) the sequence restarts at 1.
+`Token()` is never 0. The fence key has no TTL; if Redis loses it (failover before replication, eviction, flush), the next token is taken from the server clock in microseconds, which is above every earlier token unless the clock (the new primary's, after a failover) went back or more than a million locks of the name were taken per second for long enough to run the counter past the clock. Upgrading from a version that used plain `INCR`: the next token jumps from the small counter to the current microsecond time, which is still larger.
 
 ## TTL sizing — the central decision
 
