@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Docs: semaphore mode, the observability options and `HolderIdentifier` are documented; there is no built-in auto-renewal (it had been called planned); the fence counter key has no TTL and can reset if Redis loses it; a release with an already-cancelled context leaves the key until its TTL.
+
+## [v0.1.1] - 2026-11-28
+
+### Changed
+
+- Requires `github.com/ubgo/lock` v0.1.1: the module proxy's copy of the root module at v0.1.0 lacks the observability types this module uses, so it did not build outside this repository. No code changes.
+
 ## [v0.1.0] - 2026-05-04
 
 ### Added
@@ -26,5 +36,6 @@ All notable changes to this project will be documented in this file.
   [miniredis](https://github.com/alicebob/miniredis), so no real
   Redis is needed in CI.
 
-[Unreleased]: https://github.com/ubgo/lock/redislock/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ubgo/lock/compare/redislock/v0.1.1...HEAD
+[v0.1.1]: https://github.com/ubgo/lock/releases/tag/redislock/v0.1.1
 [v0.1.0]: https://github.com/ubgo/lock/redislock/releases/tag/v0.1.0

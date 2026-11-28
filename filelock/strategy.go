@@ -9,7 +9,7 @@ package filelock
 // probe can't give a definitive answer (different host, different UID,
 // missing /proc, etc.).
 //
-// See MISSION §4.7 for the full design rationale and §4.9 for the
+// See docs/design/crash-recovery.md for the full design rationale and the
 // "what WithStaleAfter does NOT do" walkthrough — easy to misuse if
 // you assume it's a runtime cap instead of a stale-takeover window.
 type StaleStrategy int
@@ -32,7 +32,7 @@ const (
 	// WithStaleAfter window. Appropriate on filesystems where the PID
 	// probe isn't meaningful (NFS without host filtering, exotic
 	// containers). The window MUST be ≥ p99 healthy run time of the
-	// protected job — see MISSION §4.9 for why. Without WithStaleAfter
+	// protected job — see docs/design/crash-recovery.md for why. Without WithStaleAfter
 	// this strategy can never auto-takeover.
 	StaleStrategyTimeOnly
 )

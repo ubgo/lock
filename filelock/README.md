@@ -66,16 +66,14 @@ return err
 
 Use this for **"is anything running this job right now?"** semantics:
 cron deduplication, idempotent imports, single-runner queue
-processors. Reach for a sister `ubgo/lock-*` module when the lock
-needs to span machines.
+processors. Reach for a sister `ubgo/lock` module when the lock needs to span machines.
 
 ## Features
 
 - **Factory pattern** — `NewFactory(opts...)` carries shared config
   so call sites need only the lock name and any per-call overrides.
 - **Crash recovery** — PID liveness probe (Linux/macOS/Windows) plus
-  optional `WithStaleAfter` time fallback. Crashed holders get
-  reclaimed automatically; v0.1 left them forever.
+  optional `WithStaleAfter` time fallback. Crashed holders get reclaimed automatically. PID-reuse detection (comparing process start times) works on Linux only.
 - **Three stale strategies** — `PIDFirst` (default), `PIDOnly`,
   `TimeOnly`. Pick based on whether you trust PIDs (single-host
   yes, NFS no) and whether you want a time fallback.
@@ -87,8 +85,7 @@ needs to span machines.
   whose holders are gone.
 - **Observability** — Prometheus / OpenTelemetry / slog hooks via
   interface-typed options. TraceID auto-recorded in markers.
-- **In-memory test backend** (`memlock` subpackage) — drop-in factory
-  for unit tests; zero filesystem, millisecond-fast.
+- **In-memory test backend** (`github.com/ubgo/lock/memlock`, its own module) — drop-in factory for unit tests; zero filesystem, millisecond-fast.
 - **gocron adapter** (`contrib/gocronlock` separate module) — wire a
   Factory into `gocron.WithDistributedLocker(...)` for instant
   cron-singleton mode. Lives outside the main module so the gocron
@@ -108,15 +105,15 @@ needs to span machines.
 | `Factory.WithLock(ctx, name, fn, opts...) error` | Acquire → fn → Release. |
 | `WithLock(ctx, fl, fn, opts...) error` | Standalone form for `*Lock`. |
 | `Factory.Sweep(ctx) (int, error)` | Reclaim stale markers. |
-| `Factory.AsLocker() lock.Locker` | Backend-agnostic interface. |
-| `Holder.Release() error` | Idempotent. |
+| `Factory.AsLocker() lock.Locker` / `Lock.AsLocker()` | Backend-agnostic interface (maps `ErrLocked` to `lock.ErrLocked`). |
+| `Holder.Release() error` | Idempotent. Deletes the marker without checking it is still ours. |
 | `Holder.Token() uint64` | Fencing token. |
 | `Holder.Path() string` | Marker file path. |
 | `WithDir(dir)` | Default `os.TempDir()`. |
 | `WithStaleAfter(d)` | Reclaim markers older than d. |
 | `WithStaleStrategy(s)` | Pick `PIDFirst` / `PIDOnly` / `TimeOnly`. |
 | `WithMaxConcurrent(n)` | Semaphore mode. |
-| `WithMetrics`, `WithSpanStarter`, `WithLogger`, `WithTraceIDExtractor` | Observability. |
+| `WithMetrics`, `WithSpanStarter`, `WithLogger`, `WithTraceIDExtractor` | Observability (spans and logs cover Acquire / Release; Sweep emits neither). |
 
 ## Examples
 

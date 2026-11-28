@@ -184,9 +184,7 @@ Notes:
 The wrapper is mostly ergonomics: a Factory pattern, a
 `WithLock(ctx, name, fn)` helper, and translation of
 `concurrency.ErrLocked` into the family's `etcdlock.ErrLocked`
-sentinel. The fencing token (`Holder.Token()` returning
-`mod_revision`) is exposed cleanly without you managing the
-`ResponseHeader` yourself.
+sentinel. The fencing token (`Holder.Token()` returning the revision from the lock's response header) is exposed cleanly without you managing the `ResponseHeader` yourself.
 
 ## Decision: should I migrate?
 
@@ -212,5 +210,5 @@ You should NOT migrate if:
 - Your existing usage is correct, mature, and unlikely to
   change scope. Migration cost > benefit.
 - You depend on a feature ubgo/lock deliberately doesn't ship
-  (Redlock, reentrancy outside pglock, blocking acquire). See
+  (Redlock, reentrancy, blocking acquire). See
   [`non-goals.md`](./non-goals.md).

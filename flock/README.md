@@ -8,7 +8,7 @@
 go get github.com/ubgo/lock/flock
 ```
 
-Part of the [`ubgo/lock-*` family](#sister-modules).
+Part of the [`ubgo/lock` family](#sister-modules).
 
 ## Quick start
 
@@ -65,18 +65,15 @@ Both are single-host advisory locks. The trade-off:
 | Stale-marker risk | None — kernel garbage-collects fds | Recoverable but visible until reclaimed |
 | Operator visibility | No marker body | Rich marker file with PID/host/strategy/etc. |
 | Cross-host (NFS) | Unreliable (NFS flock has known issues) | Explicit cross-host modes |
-| Semaphore (N holders) | Planned | ✅ `WithMaxConcurrent` |
-| Fencing tokens | Planned | ✅ `Holder.Token()` |
+| Semaphore (N holders) | ✅ `WithMaxConcurrent` (one lock file per slot) | ✅ `WithMaxConcurrent` |
+| Fencing tokens | ✅ `Holder.Token()` (per-name sidecar file) | ✅ `Holder.Token()` |
 | Same family API | ✅ `lock.Locker` interface | ✅ `lock.Locker` interface |
 
 **Pick `flock` when** crash safety is paramount and you don't need
 operator-readable marker files. The kernel handles all the housekeeping;
 your code is shorter.
 
-**Pick `filelock` when** you want operators to inspect a marker and see
-who held the lock when, OR you need semaphore mode, OR you want
-fencing tokens, OR you're on a shared filesystem and need explicit
-cross-host modes.
+**Pick `filelock` when** you want operators to inspect a marker and see who held the lock when, OR you want to choose how a crashed holder is detected (`WithStaleStrategy`, `WithStaleAfter`), OR you're on a shared filesystem and need explicit cross-host modes.
 
 ## How crash safety works
 
@@ -87,11 +84,9 @@ file descriptor:
 - **Linux/macOS/BSD** — `flock(fd, LOCK_EX|LOCK_NB)`
 - **Windows** — `LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)`
 
-The kernel records the lock against the descriptor / handle. When your
-process exits — cleanly via `Release`, or abruptly via `kill -9`,
-panic, OOM, power loss — the kernel automatically tears down the
-descriptor and releases the lock. The next `Acquire` from any process
-sees a free lock instantly.
+The kernel records the lock against the open file (descriptor / handle). When your process exits — cleanly via `Release`, or abruptly via `kill -9`, panic, OOM, power loss — the kernel automatically tears down the descriptor and releases the lock. The next `Acquire` from any process sees a free lock instantly. Two `Acquire` calls in the same process open the file twice and conflict like two processes would, so flock is not reentrant.
+
+`Release` closes the descriptor and leaves the (empty) lock file in place. Deleting it on release would let one process lock the old, unlinked file while the next creates and locks a new file at the same path, so both would hold the lock. One empty `<name>.lock` file per name (and per slot in semaphore mode) stays in the directory.
 
 **No marker file body to parse**, **no PID probe**, **no time window
 to tune** — the OS does the bookkeeping for you.
@@ -106,10 +101,14 @@ to tune** — the OS does the bookkeeping for you.
 | `Factory.Acquire(ctx, name, opts...) (*Holder, error)` | Same, factory-scoped. |
 | `Factory.WithLock(ctx, name, fn, opts...) error` | Acquire → fn → Release. |
 | `WithLock(ctx, fl, fn, opts...) error` | Standalone form for `*Lock`. |
-| `Factory.AsLocker() lock.Locker` | Backend-agnostic interface. |
-| `Holder.Release() error` | Idempotent. Kernel also releases on process exit. |
+| `Factory.AsLocker() lock.Locker` / `Lock.AsLocker()` | Backend-agnostic interface. |
+| `Holder.Release() error` | Idempotent. Kernel also releases on process exit. The lock file is kept. |
 | `Holder.Path() string` | Lock file path. |
-| `WithDir(dir)` | Default `os.TempDir()`. |
+| `Holder.Token() uint64` | Fencing token from the per-name sidecar `<dir>/<name>.fence`; strictly rising in singleton mode, may repeat in semaphore mode; 0 if the sidecar could not be written. |
+| `WithDir(dir)` | Default `os.TempDir()`. Created with `MkdirAll` on Acquire. |
+| `WithMaxConcurrent(n)` | Semaphore mode: up to `n` holders, slot files `<dir>/<name>.<slot>.lock`. Default 1. Every caller of a name must pass the same `n`. |
+| `WithLogger`, `WithMetrics`, `WithSpanStarter`, `WithTraceIDExtractor` | Observability hooks (see [`docs/design/observability.md`](../docs/design/observability.md)). The trace ID only appears in log lines: flock has no marker body. |
+| `ErrLocked` | `flock.ErrLocked`; the `AsLocker` adapter returns `lock.ErrLocked` instead. |
 
 ## Examples
 
@@ -165,8 +164,9 @@ A useful smoke test for the killer feature:
 // In one terminal:
 fl := flock.New("crash-test", flock.WithDir("/tmp"))
 h, _ := fl.Acquire(ctx)
+defer h.Release()
 fmt.Println("lock held; kill me with -9")
-h.Release() // unreachable
+select {} // block until killed
 
 // Send SIGKILL from another terminal:
 //   kill -9 <pid>
@@ -183,12 +183,13 @@ h, err := fl.Acquire(ctx)
 
 | Module | When to pick |
 |---|---|
-| **`ubgo/flock`** *(this module)* | Single-host. Kernel-fenced crash safety. Minimal API. |
-| `ubgo/filelock` | Single-host. Marker file with operator-readable PID/host/strategy. Semaphore + fencing. |
-| `ubgo/redislock` *(planned)* | Multi-host. Already running Redis. Tolerate AP semantics. |
-| `ubgo/pglock` *(planned)* | Multi-host. Already running Postgres. Free crash safety from session disconnect. |
-| `ubgo/etcdlock` *(planned)* | Multi-host. Need strong consistency. Can run an etcd cluster. |
-| `ubgo/locker` | Shared `Locker` / `Holder` interface. Import to write backend-agnostic code. |
+| **`ubgo/lock/flock`** *(this module)* | Single-host. Kernel-fenced crash safety. Minimal API. |
+| `ubgo/lock/filelock` | Single-host. Marker file with operator-readable PID/host/strategy. |
+| `ubgo/lock/redislock` | Multi-host. Already running Redis. Tolerate AP semantics. |
+| `ubgo/lock/pglock` | Multi-host. Already running Postgres. Free crash safety from session disconnect. |
+| `ubgo/lock/pgleaselock` | Multi-host. Postgres lease row with a stored fence your transactions can check. |
+| `ubgo/lock/etcdlock` | Multi-host. Need strong consistency. Can run an etcd cluster. |
+| `ubgo/lock` | Shared `Locker` / `Holder` interface. Import to write backend-agnostic code. |
 
 ## License
 

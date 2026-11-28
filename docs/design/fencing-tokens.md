@@ -79,10 +79,10 @@ A's write is no-op'd at the consumer. Correctness preserved.
 |---|---|---|
 | `filelock` | Per-name sidecar `<dir>/<name>.fence` (text counter, INCR-via-rename) | Per-name; strict in singleton, best-effort in semaphore |
 | `redislock` | Redis `INCR <prefix>:<name>:fence` | Per-name; strict (Redis serializes INCR on a single key) |
-| `etcdlock` | etcd `mod_revision` of the lock key write | **Global** — monotonic across the entire etcd cluster |
+| `etcdlock` | etcd revision at which the lock was won (header revision of the TryLock response = create revision of the holder's key) | **Global** — monotonic across the entire etcd cluster |
 | `pglock` | `txid_current()` on the holder's session at Acquire; kept only in the `Holder`, stored nowhere else | Per Postgres instance; rises, but not per name and not checkable by another transaction |
 | `pgleaselock` | `fence` column of the lease row: +1 on every successful take, kept on Release | Per-name (per slot in semaphore mode); strict; checkable in any transaction (`VerifyTx`) |
-| `flock` | Not currently exposed (planned: same sidecar approach as filelock) | n/a |
+| `flock` | Per-name sidecar `<dir>/<name>.fence`, bumped after the kernel lock is taken (same approach as filelock) | Per-name; strict in singleton, best-effort in semaphore |
 | `memlock` | Per-name `atomic.Uint64` | Per-name; strict |
 
 ## Checking the fence where you write (pgleaselock)
@@ -112,10 +112,11 @@ under contention two near-simultaneous Acquires may see the
 same prior fence value and write the same new value, returning
 the same token to two holders.
 
-`filelock` in semaphore mode (n>1) is best-effort because
-multiple slots concurrently increment the per-name fence file
-without atomic synchronization. Singleton mode is strict because
-only one Acquire is in progress at a time per name.
+`filelock` and `flock` in semaphore mode (n>1) are best-effort because multiple slots concurrently increment the per-name fence file without atomic synchronization. Singleton mode is strict because only one Acquire is in progress at a time per name (for filelock, as long as no two processes take over the same stale marker at once).
+
+### A token of zero
+
+`filelock`, `flock`, `redislock` and `pglock` take the token in a second step after the lock is won. If that step fails (fence file unwritable, `INCR` or `txid_current()` error), the Holder is still returned and `Token()` is 0: treat 0 as "no fence for this acquire". `memlock`, `pgleaselock` and `etcdlock` never return 0 for a successful Acquire. A redislock counter key lost in Redis (failover, eviction, flush) restarts at 1.
 
 If your downstream consumer uses `>=` (i.e. accepts equal
 tokens), best-effort is fine — concurrent writes from two
@@ -125,8 +126,7 @@ reject a legitimate concurrent writer.
 
 ## etcdlock's global monotonicity
 
-etcd's `mod_revision` is **monotonic across the entire cluster**,
-not per-name. This means:
+etcd's revision is **monotonic across the entire cluster**, not per-name. This means:
 
 ```
 holder1, _ := locks.Acquire(ctx, "lock-A")   // token = 4172
@@ -205,7 +205,7 @@ Choose your scope:
 - **Global**: a single counter across all locks. Useful when
   protected resources span multiple lock names.
 
-`redislock`, `filelock` and `pgleaselock` are per-name. `etcdlock` is global. `pglock`'s txid is instance-wide but issued for every transaction, so it orders acquires without being a per-name counter.
+`redislock`, `filelock`, `flock`, `memlock` and `pgleaselock` are per-name. `etcdlock` is global. `pglock`'s txid is instance-wide but issued for every transaction, so it orders acquires without being a per-name counter.
 
 ## What fencing doesn't solve
 
@@ -219,7 +219,6 @@ Choose your scope:
 
 ## Roadmap
 
-- `flock` — sidecar counter (same approach as filelock).
 - Cross-backend interface for fencing (currently only on the
   concrete `*Holder`, not on `lock.Holder`). Extension to
   `lock.Holder.Token()` would let polymorphic consumers use it

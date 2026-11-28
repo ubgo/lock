@@ -27,8 +27,6 @@
   transactions, a pooler in transaction mode) or your app is on
   `database/sql`: pglock holds a pgx connection per lock. Use
   [`pgleaselock`](./pgleaselock.md).
-- You need **semaphore mode** (N-holders) — `pg_advisory_lock` is
-  binary; you'd need a custom approach.
 - You need lockless multi-region distribution — Postgres is
   primary-bottlenecked.
 
@@ -81,16 +79,21 @@ TTL to tune, no Sweep, no PID probe.
 hashed via FNV-1a into an int64 — collision-proof at any
 realistic lock-name count (~1.8e19 keyspace).
 
-### Reentrancy — the family-wide exception
+### Not reentrant
 
-Postgres advisory locks are **reentrant by default** — same
-session can call `pg_advisory_lock(K)` twice and the lock is held
-with a counter of 2. We don't fight Postgres; we document the
-asymmetry instead.
+Postgres advisory locks are reentrant within one session, but every Acquire takes its own connection from the pool and a held Holder keeps its connection checked out. A second Acquire of a held name — from the same process, Lock or Factory — runs on a different session and returns `ErrLocked`, like every other backend.
 
-Code that depends on reentrancy will silently break when ported
-to `flock`/`redislock`/`etcdlock`. **If you might swap backends,
-don't rely on pglock's reentrancy.**
+### Semaphore mode
+
+`WithMaxConcurrent(n)` lets up to `n` holders hold a name at once. Slot `i` is the advisory lock on key `k+i`, where `k` is the name's key (FNV-1a plus `WithKeyOffset`); Acquire tries the slots in order and takes the first free one, each on its own connection. Every caller of a name must pass the same `n` (it is not stored), and the `n` consecutive keys can in theory collide with another name's key or with other `pg_advisory_lock` users — namespace with `WithKeyOffset`.
+
+### Fencing token
+
+`Token()` is `txid_current()` read on the holder's session right after the lock is taken: it rises across the whole instance, so a later acquire gets a larger token, but it is stored nowhere, so no other transaction can check it. 0 means that query failed.
+
+### Releasing and lost sessions
+
+`ReleaseContext(ctx)` runs `pg_advisory_unlock` with ctx. If that fails (for example ctx is already cancelled, as with `WithLock` after the work hit its deadline), the connection is closed rather than returned to the pool: closing ends the session and drops the lock. The error is still returned. If the session dies while you hold the lock, Postgres drops it and the Holder is not told.
 
 ## API reference
 
@@ -112,9 +115,10 @@ err := locks.WithLock(ctx, "name", func(ctx context.Context) error {
 // Holder methods
 holder.Release()                // Idempotent
 holder.ReleaseContext(ctx)      // With explicit ctx
-holder.Key() int64              // Internal Postgres key (for pg_locks queries)
+holder.Key() int64              // Postgres key held (the slot's key in semaphore mode)
+holder.Token() uint64           // txid_current() at Acquire; not stored
 
-// Backend-agnostic
+// Backend-agnostic (ErrLocked becomes lock.ErrLocked)
 var l lock.Locker = locks.AsLocker()
 ```
 
@@ -123,9 +127,10 @@ var l lock.Locker = locks.AsLocker()
 | Option | Default | Purpose |
 |---|---|---|
 | `WithKeyOffset(off int64)` | 0 | Add an offset to every name's hashed key. Use to namespace pglock from other `pg_advisory_lock` users in the same database. |
+| `WithMaxConcurrent(n int)` | 1 | Semaphore mode: up to `n` holders, keys `k+0 … k+n-1`. |
+| `WithLogger`, `WithMetrics`, `WithSpanStarter`, `WithTraceIDExtractor` | off | Observability hooks. A trace ID sets the session's `application_name` to `lock:<name>\|trace:<id>` while the lock is held. |
 
-That's it. No TTL (sessions handle expiry), no key prefix string
-(integer keyspace; use offset).
+No TTL (sessions handle expiry), no key prefix string (integer keyspace; use offset).
 
 ## Use cases
 
@@ -146,9 +151,12 @@ return err
 `pg_locks` shows everyone holding advisory locks:
 
 ```sql
-SELECT pid, granted, objid
+-- pg_locks splits a bigint advisory key into classid (high 32 bits)
+-- and objid (low 32 bits), with objsubid = 1.
+SELECT pid, granted
 FROM pg_locks
-WHERE locktype = 'advisory' AND objid = $1; -- holder.Key()
+WHERE locktype = 'advisory' AND objsubid = 1
+  AND ((classid::bigint << 32) | objid::bigint) = $1; -- holder.Key()
 ```
 
 This is great for "is the cron actually running?" debugging — no
@@ -200,18 +208,20 @@ hundreds of simultaneous lock holders, increase `MaxConns`.
 ### Inspecting all advisory locks
 
 ```sql
-SELECT pid, mode, locktype, classid, objid
+SELECT pid, mode, granted,
+       (classid::bigint << 32) | objid::bigint AS key
 FROM pg_locks
-WHERE locktype = 'advisory';
+WHERE locktype = 'advisory' AND objsubid = 1;
 ```
 
 Cross-reference with `pg_stat_activity`:
 
 ```sql
-SELECT s.pid, s.application_name, s.state, l.objid
+SELECT s.pid, s.application_name, s.state,
+       (l.classid::bigint << 32) | l.objid::bigint AS key
 FROM pg_locks l
 JOIN pg_stat_activity s USING (pid)
-WHERE l.locktype = 'advisory';
+WHERE l.locktype = 'advisory' AND l.objsubid = 1;
 ```
 
 ### Force-releasing
@@ -234,17 +244,14 @@ cleanly. Check `pg_stat_activity` for connections that have been
 idle for a long time. The session may be alive (holding the
 lock) but doing nothing — your application has lost track of it.
 
-Mitigation: set `pgxpool.Config.MaxConnIdleTime` to bound how
-long idle connections stay open.
+`pgxpool.Config.MaxConnIdleTime` does not help here: it only closes idle connections sitting in the pool, and a Holder's connection is checked out. Find the holder with the queries above and fix the code path that never releases; as a last resort `pg_terminate_backend(<pid>)` drops the lock.
 
 ## Flaws
 
 See [`docs/flaws.md` §pglock](../flaws.md#pglock) for the full
 list. Highlights:
 
-- **Reentrancy** — the family-wide exception. Don't depend on it
-  if you might swap backends.
-- **One connection per held lock** — pool sizing matters.
+- **One connection per held lock** — pool sizing matters (and a full pool makes Acquire wait for a connection until ctx ends).
 - **Postgres connection drops release the lock** silently — your
   code may keep running thinking it holds the lock. Mitigation:
   [`pgleaselock`](./pgleaselock.md), whose fence your transaction checks.
@@ -252,7 +259,7 @@ list. Highlights:
   rare (3e-8 at 1M names).
 - **Fencing token not stored**: `Token()` is `txid_current()` at
   Acquire; nothing else can compare against it.
-- **No semaphore mode.**
+- **Semaphore slots are adjacent keys** — every caller must pass the same `n`.
 
 ## Migration
 

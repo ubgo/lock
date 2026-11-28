@@ -97,7 +97,7 @@ By default expiry is computed and compared with the **database clock** (`clock_t
 | Fencing token | `txid_current()` at acquire, stored nowhere | stored per name, +1 per take |
 | Fence checkable inside another transaction | no | yes (`VerifyTx`) |
 | Several locks in one call | no | `AcquireAll` (sorted, all or nothing) |
-| Reentrant | yes (Postgres native) | no |
+| Reentrant | no (each Acquire uses its own session) | no |
 | Setup | none | `Migrate` once |
 
 **Pick `pglock`** for short critical sections where instant release on crash matters more than anything else, and holding one connection per lock is fine.
@@ -225,6 +225,7 @@ Every Acquire, Extend and Release is a write, so each uses a transaction id, lik
 - **Crash recovery waits for the TTL.** A dead holder's lease stays until it expires; `pglock` releases instantly on session end.
 - **An open fenced transaction blocks takeover**, even after expiry, and makes the holder's own `Extend`/`Release` wait. Keep such transactions short.
 - **Not reentrant.** Acquiring a held name again returns `ErrLocked`, in the same process too.
+- **Release needs a live context.** `ReleaseContext(ctx)` (and `WithLock`, and the `AsLocker` adapter, which uses the Acquire ctx) runs the release statement with that ctx; if it has already ended, the statement does not run, the error is returned, and the lease stays until its TTL. The Holder counts as released and cannot retry.
 - **One table, one clock.** Every process sharing a table must use the same table name and the same clock.
 
 ## Testing your code that uses pgleaselock

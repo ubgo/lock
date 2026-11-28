@@ -24,8 +24,8 @@
 //
 //	┌──────────────────────────┬────────────────────────────────────────┐
 //	│ ubgo/redislock           │ Multi-host. Already running Redis. AP. │
-//	│ ubgo/etcdlock (planned)  │ Multi-host. Need strong consistency.   │
-//	│ ubgo/pglock (planned)    │ Multi-host. Already running Postgres.  │
+//	│ ubgo/etcdlock            │ Multi-host. Need strong consistency.   │
+//	│ ubgo/pglock              │ Multi-host. Already running Postgres.  │
 //	│ ubgo/flock               │ Single-host. Kernel-fenced.            │
 //	│ ubgo/filelock            │ Single-host. Operator-readable marker. │
 //	└──────────────────────────┴────────────────────────────────────────┘

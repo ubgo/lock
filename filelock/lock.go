@@ -48,7 +48,7 @@ func (l *Lock) Path() string {
 //
 // If the existing marker represents a crashed or otherwise-dead holder,
 // Acquire takes it over per the configured [StaleStrategy] (default
-// [StaleStrategyPIDFirst]). See MISSION §4.6–§4.8 for the algorithm.
+// [StaleStrategyPIDFirst]). See docs/design/crash-recovery.md for the algorithm.
 //
 // ctx is honoured at entry — a cancelled context returns ctx.Err()
 // without touching the filesystem. There is no Wait variant; Acquire
@@ -80,7 +80,7 @@ func slotMarkerPath(dir, name string, slot int) string {
 // acquire is the internal worker shared by Lock.Acquire and
 // Factory.Acquire.
 //
-// Algorithm (MISSION §4.8):
+// Algorithm (docs/design/crash-recovery.md):
 //
 //  1. Try atomic O_CREATE|O_EXCL. If it succeeds, write the marker
 //     body and return — fresh acquire.

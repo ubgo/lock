@@ -8,7 +8,7 @@ import (
 // buildMarker assembles a marker for the current acquire call. Identity
 // fields are sourced from the OS at acquire time; debug fields reflect
 // what the writer believed about its own configuration at the time of
-// acquire — see MISSION §4.5 for why those values are NEVER trusted by
+// acquire — see docs/guides/filelock.md for why those values are NEVER trusted by
 // readers, only displayed.
 func buildMarker(cfg config) marker {
 	m := marker{

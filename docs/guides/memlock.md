@@ -90,7 +90,9 @@ var l lock.Locker = locks.AsLocker()
 
 | Option | Default | Purpose |
 |---|---|---|
-| `WithMaxConcurrent(n int)` | 1 | Up to N parallel holders for the same name (semaphore mode). |
+| `WithMaxConcurrent(n int)` | 1 | Up to N parallel holders for the same name (semaphore mode). Works on `NewFactory` (default for every call) and per call. |
+
+That is the only option: memlock has no observability hooks, no `New` / `Lock` type and no standalone `WithLock`. Its `Option` type is its own, so another backend's options cannot be passed to it.
 
 ## Use cases
 
@@ -160,5 +162,4 @@ See [`docs/flaws.md` §memlock](../flaws.md#memlock):
 
 - **Per-process scope** — by design. Don't deploy in production.
 - **No persistence** — state evaporates on process exit.
-- **Token sequence resets per Factory** — each `NewFactory()`
-  starts at zero. Cross-test isolation by default.
+- **Token sequence resets per Factory** — each `NewFactory()` starts again (first token 1). Cross-test isolation by default.

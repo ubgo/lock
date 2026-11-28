@@ -21,9 +21,10 @@ type Holder struct {
 	released   atomic.Bool
 }
 
-// Token returns the etcd mod_revision at which this holder won the
-// lock. mod_revision is globally monotonic across the entire etcd
-// cluster, so it's a stronger fencing token than per-name counters.
+// Token returns the etcd revision at which this holder won the lock
+// (the create revision of its key). etcd revisions are globally
+// monotonic across the entire etcd cluster, so it's a stronger
+// fencing token than per-name counters.
 func (h *Holder) Token() uint64 {
 	return h.token
 }

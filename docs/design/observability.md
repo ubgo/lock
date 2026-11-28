@@ -36,9 +36,7 @@ type TraceIDExtractor func(ctx context.Context) string
 // (Just *slog.Logger; no custom interface.)
 ```
 
-Currently exposed on `filelock`'s `WithMetrics` / `WithSpanStarter`
-/ `WithLogger` / `WithTraceIDExtractor` options. Rolling out to
-the rest.
+Exposed as `WithMetrics` / `WithSpanStarter` / `WithLogger` / `WithTraceIDExtractor` options on every backend except `memlock` (filelock, flock, redislock, pglock, pgleaselock, etcdlock). Spans cover `Acquire` (and pgleaselock's `AcquireAll`) only; Release and Sweep start no span. Logs cover Acquire and Release (and pgleaselock's failed auto-renewals); Sweep is not logged.
 
 ## Outcome constants
 
@@ -146,8 +144,7 @@ locks := filelock.NewFactory(
 )
 ```
 
-Each Acquire becomes a child span of the request span. Sweep gets
-its own span too.
+Each Acquire becomes a child span of the request span (operation name `<backend>.Acquire`).
 
 ## Wiring slog
 
@@ -158,7 +155,7 @@ locks := filelock.NewFactory(
 )
 ```
 
-Filelock emits structured events on Acquire/Release/Sweep:
+Filelock emits structured events on Acquire and Release:
 
 ```json
 {"level":"INFO","msg":"filelock acquire","name":"nightly-import","outcome":"acquired","duration":12_400_000,"error":null}
@@ -207,11 +204,12 @@ other Go locking library does this.
 | Backend | Logger | Metrics | SpanStarter | TraceID |
 |---|---|---|---|---|
 | `filelock` | ✅ | ✅ | ✅ | ✅ |
-| `flock` | planned | planned | planned | n/a (no marker) |
-| `redislock` | planned | planned | planned | planned (debug field on the SET) |
-| `pglock` | planned | planned | planned | planned (via SET app_name) |
-| `etcdlock` | planned | planned | planned | planned (debug field on the lock key) |
-| `memlock` | not planned | not planned | not planned | n/a |
+| `flock` | ✅ | ✅ | ✅ | log field only (no marker) |
+| `redislock` | ✅ | ✅ | ✅ | ✅ appended to the key's value (`<random>\|trace:<id>`) |
+| `pglock` | ✅ | ✅ | ✅ | ✅ session `application_name` = `lock:<name>\|trace:<id>` |
+| `pgleaselock` | ✅ | ✅ | ✅ | ✅ appended to the `owner` column (`<owner>\|trace:<id>`) |
+| `etcdlock` | ✅ | ✅ | ✅ | ✅ lock key value `trace:<id>` |
+| `memlock` | ❌ | ❌ | ❌ | n/a |
 
 ## Why not bake in Prometheus / OTel directly?
 

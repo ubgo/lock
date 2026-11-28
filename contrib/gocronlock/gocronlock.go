@@ -24,7 +24,7 @@
 //	locks := filelock.NewFactory(filelock.WithDir("/var/run/myservice"))
 //
 //	scheduler, _ := gocron.NewScheduler(
-//	    gocron.WithDistributedLocker(gocronlock.New(locks)),
+//	    gocron.WithDistributedLocker(gocronlock.New(locks.AsLocker())),
 //	)
 //	scheduler.NewJob(
 //	    gocron.DurationJob(time.Minute),
@@ -38,8 +38,8 @@
 //
 // gocron's Locker interface is similar to ubgo/lock.Locker but uses
 // "Lock"/"Unlock" naming and threads ctx through Unlock as well. We
-// adapt by accepting any [filelock.Factory] (or anything implementing
-// [github.com/ubgo/lock.Locker]) and wrapping its Acquire / Release.
+// adapt by accepting any [github.com/ubgo/lock.Locker] (every
+// backend's Factory.AsLocker()) and wrapping its Acquire / Release.
 //
 // gocron's contract: when Lock returns an error the job is skipped.
 // We translate filelock.ErrLocked / lock.ErrLocked into the same
@@ -77,10 +77,11 @@ type holderAdapter struct {
 	h lock.Holder
 }
 
-// Unlock satisfies gocron.Lock. The ctx is ignored — lock.Holder.Release
-// has no concept of cancellation; the underlying release is fast and
-// local. If a future Holder implementation needs ctx (e.g. distributed
-// release), this adapter would update accordingly.
+// Unlock satisfies gocron.Lock. The ctx is ignored: lock.Holder.Release
+// takes none. The local backends (filelock, flock, memlock) need none;
+// the AsLocker adapters of the network backends (redislock, pglock,
+// pgleaselock, etcdlock) run their release with the context that was
+// passed to Lock.
 func (h holderAdapter) Unlock(_ context.Context) error {
 	return h.h.Release()
 }

@@ -66,7 +66,7 @@ func WithDir(dir string) Option {
 //
 // IMPORTANT: this is NOT a runtime cap on the holder's job. It is the
 // "how long after the holder appears dead may we take over?" window.
-// See MISSION §4.9 for the foot-gun walkthrough — using a 5-minute
+// See docs/design/crash-recovery.md for the foot-gun walkthrough — using a 5-minute
 // WithStaleAfter on TimeOnly while the protected job legitimately runs
 // for 6 minutes leads to two parallel runs.
 //
@@ -92,7 +92,7 @@ func WithStaleStrategy(s StaleStrategy) Option {
 // Layout — singleton mode keeps the v0.1 path `<dir>/<name>.lock`;
 // n>1 uses `<dir>/<name>.<slot>.lock` for slot in 0..n-1.
 //
-// IMPORTANT — the N-must-agree rule (MISSION §4.10): every caller of
+// IMPORTANT — the N-must-agree rule (docs/flaws.md): every caller of
 // the same lock name must pass the same n. Mixing n=2 and n=3 callers
 // silently breaks the limit because the n=2 caller never probes slot 2.
 // We deliberately do NOT persist n in a metadata file — its migration
@@ -100,8 +100,8 @@ func WithStaleStrategy(s StaleStrategy) Option {
 // together with matching n.
 //
 // Stale-takeover during Acquire reclaims only the slot being probed.
-// To clean up other crashed slots, run [Factory.Sweep] periodically
-// (planned in M6). The single-slot-takeover keeps Acquire's semantics
+// To clean up other crashed slots, run [Factory.Sweep] periodically.
+// The single-slot-takeover keeps Acquire's semantics
 // easy to reason about.
 func WithMaxConcurrent(n int) Option {
 	return func(c *config) {

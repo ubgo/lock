@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.1.2] - 2026-11-28
+
+### Fixed
+
+- `Release` no longer deletes the lock file. Deleting it after unlocking let a process that had just opened the file lock the old, unlinked inode while the next caller created and locked a new file at the same path, so several holders ran at once under contention (`TestReleaseKeepsMutualExclusion` reproduces it). The empty lock file now stays.
+
+### Changed
+
+- Docs: semaphore mode and fencing tokens are documented as shipped (they were marked planned); flock locks are described as belonging to the open file on every platform (the docs had called macOS/BSD per-process); README lists every option, `Token`, and the error values.
+
+## [v0.1.1] - 2026-11-28
+
+### Changed
+
+- Requires `github.com/ubgo/lock` v0.1.1: the module proxy's copy of the root module at v0.1.0 lacks the observability types this module uses, so it did not build outside this repository. No code changes.
+
 ## [v0.1.0] - 2026-05-04
 
 ### Added
@@ -24,5 +40,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cross-platform: tested on linux, darwin, windows.
 - Stdlib + `github.com/ubgo/lock` only — no other deps.
 
-[Unreleased]: https://github.com/ubgo/lock/flock/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ubgo/lock/compare/flock/v0.1.1...HEAD
+[v0.1.1]: https://github.com/ubgo/lock/releases/tag/flock/v0.1.1
 [v0.1.0]: https://github.com/ubgo/lock/flock/releases/tag/v0.1.0

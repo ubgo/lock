@@ -3,7 +3,7 @@
 //
 // It is *advisory*: every participant must agree to call Acquire before
 // touching the protected resource. There is no kernel-enforced fencing —
-// for that, reach for [github.com/ubgo/lock/flock] (planned) or syscall.Flock
+// for that, reach for [github.com/ubgo/lock/flock] or syscall.Flock
 // directly.
 //
 // The lock works by creating a sentinel file with O_CREATE|O_EXCL. If the

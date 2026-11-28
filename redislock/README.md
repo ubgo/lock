@@ -8,7 +8,7 @@
 go get github.com/ubgo/lock/redislock
 ```
 
-Part of the [`ubgo/lock-*` family](#sister-modules).
+Part of the [`ubgo/lock` family](#sister-modules).
 
 ## Quick start
 
@@ -56,9 +56,9 @@ lock:
    already expired could blow away a successor's lock. The Lua
    script makes the read+delete atomic on the server.
 
-Each Holder gets a 128-bit random `value` written into the key, so two
-holders are never confused. Fencing tokens come from a sibling key
-incremented via `INCR` — monotonic across all holders of a given name.
+Each Holder gets a 128-bit random `value` written into the key, so two holders are never confused. Fencing tokens come from a sibling key `<prefix>:<name>:fence` incremented via `INCR` after the lock is won — monotonic across all holders of a given name (all slots share one counter). The counter key has no TTL and is never deleted by the library; if Redis loses it (failover before replication, eviction under `maxmemory`, `FLUSHDB`) the sequence starts again at 1. If the `INCR` fails, the Holder is still returned and `Token()` is 0. The token is not stored with the lock, so nothing in Redis checks it for you: the consumer of your writes must.
+
+Acquire is non-blocking and not reentrant: a second Acquire of a held name returns `ErrLocked`, from the same process too.
 
 ## Crash recovery
 
@@ -67,10 +67,9 @@ expires automatically. The next caller's `SET NX EX` succeeds. No PID
 probe, no Sweep — Redis's TTL is the recovery mechanism.
 
 The trade-off: TTL must be longer than the longest healthy run of the
-protected work, otherwise the work outlives the lock and a successor
-starts in parallel. For long-running jobs, call `Holder.Extend(ctx)`
-periodically (or run a background renewal goroutine — planned for
-v0.2).
+protected work, otherwise the work outlives the lock and a successor starts in parallel. For long-running jobs, call `Holder.Extend(ctx)` periodically from your own goroutine (example below); there is no built-in auto-renewal. The Holder is not told when its key expires: you find out from `Extend` or `Release` returning `ErrLockLost`.
+
+`ReleaseContext(ctx)` (and `WithLock`, which releases with the ctx it was given) runs the release script with that ctx. If ctx is already cancelled the script does not run, Release returns the error, and the key stays until its TTL expires; the Holder counts as released and cannot retry. Release with a fresh context when the work's context may have ended.
 
 ## Why not Redlock?
 
@@ -95,14 +94,20 @@ deduplication cases), this package is enough.
 | `Factory.Acquire(ctx, name, opts...) (*Holder, error)` | Same, factory-scoped. |
 | `Factory.WithLock(ctx, name, fn, opts...) error` | Acquire → fn → Release. |
 | `WithLock(ctx, fl, fn, opts...) error` | Standalone form for `*Lock`. |
-| `Factory.AsLocker() lock.Locker` | Backend-agnostic interface. |
-| `Holder.Release() error` | Lua-guarded delete; returns `ErrLockLost` if TTL expired. |
+| `Factory.AsLocker() lock.Locker` / `Lock.AsLocker()` | Backend-agnostic interface (maps `ErrLocked` to `lock.ErrLocked`). |
+| `Holder.Release() error` | Lua-guarded delete; returns `ErrLockLost` if the key no longer holds this holder's value (TTL expired, deleted). Idempotent. |
 | `Holder.ReleaseContext(ctx) error` | Like Release with explicit ctx. |
-| `Holder.Extend(ctx) error` | Bump the TTL back to its full duration. |
-| `Holder.Token() uint64` | Monotonic fencing token (Redis INCR). |
-| `Holder.Key() string` | Underlying Redis key. |
+| `Holder.Extend(ctx) error` | Bump the TTL back to its full duration; `ErrLockLost` if the key is no longer ours; a plain error after Release. |
+| `Holder.Token() uint64` | Monotonic fencing token (Redis INCR on `<prefix>:<name>:fence`); 0 if the INCR failed. |
+| `Holder.Key() string` | Underlying Redis key (`<prefix>:<name>`, or `<prefix>:<name>:<slot>` in semaphore mode). |
+| `HolderIdentifier(value) string` | The random part of a key's value, without the `\|trace:<id>` suffix. |
 | `WithTTL(d)` | Default 30s. |
 | `WithKeyPrefix(s)` | Default `"redislock"`. |
+| `WithMaxConcurrent(n)` | Semaphore mode: up to `n` holders, keys `<prefix>:<name>:<slot>`. Default 1. Every caller of a name must pass the same `n`. |
+| `WithLogger`, `WithMetrics`, `WithSpanStarter`, `WithTraceIDExtractor` | Observability hooks; a trace ID is appended to the key's value as `<random>\|trace:<id>`. |
+| `ErrLocked`, `ErrLockLost` | Sentinels (`redislock.ErrLocked` is not `lock.ErrLocked`; the `AsLocker` adapter translates). |
+
+`rdb` is any go-redis v9 client that implements both `redis.Scripter` and `redis.Cmdable` (`*redis.Client`, `*redis.ClusterClient`); a Scripter-only value makes Acquire fail.
 
 ## Examples
 
@@ -169,7 +174,7 @@ fence := holder.Token()
 if err := s3.PutWithFence(ctx, "payments/today.csv", data, fence); err != nil {
     return err
 }
-// downstream wrapper rejects writes with token <= highest seen
+// downstream wrapper rejects writes with token < highest seen
 ```
 
 ### Backend-agnostic — accept `lock.Locker`
@@ -192,12 +197,13 @@ type Service struct {
 
 | Module | When to pick |
 |---|---|
-| **`ubgo/redislock`** *(this module)* | Multi-host. Already running Redis. AP semantics OK. |
-| `ubgo/etcdlock` *(planned)* | Multi-host. Need strong consistency. |
-| `ubgo/pglock` *(planned)* | Multi-host. Already running Postgres. |
-| `ubgo/flock` | Single-host. Kernel-fenced. |
-| `ubgo/filelock` | Single-host. Operator-readable marker. |
-| `ubgo/locker` | Shared interface. Import to write backend-agnostic code. |
+| **`ubgo/lock/redislock`** *(this module)* | Multi-host. Already running Redis. AP semantics OK. |
+| `ubgo/lock/etcdlock` | Multi-host. Need strong consistency. |
+| `ubgo/lock/pglock` | Multi-host. Already running Postgres. |
+| `ubgo/lock/pgleaselock` | Multi-host. Postgres lease row with a stored fence. |
+| `ubgo/lock/flock` | Single-host. Kernel-fenced. |
+| `ubgo/lock/filelock` | Single-host. Operator-readable marker. |
+| `ubgo/lock` | Shared interface. Import to write backend-agnostic code. |
 
 ## License
 

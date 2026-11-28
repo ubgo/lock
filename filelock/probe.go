@@ -5,8 +5,7 @@ import "time"
 // probeResult is the verdict of a PID liveness probe. The acquire
 // algorithm cares about three states, not two — "I asked the OS and
 // it told me 'permission denied'" is not the same as "alive" or
-// "dead", and conflating them produces silent bugs (see MISSION §4.6
-// failure mode (d)).
+// "dead", and conflating them produces silent bugs (see docs/design/crash-recovery.md).
 type probeResult int
 
 const (
@@ -53,7 +52,7 @@ func (r probeResult) String() string {
 // If the marker's host doesn't match the local hostname the caller
 // must NOT call this function: PIDs are host-local and the answer
 // would be meaningless. Cross-host gating happens in the acquire
-// algorithm before probePID is reached (MISSION §4.6 (b), §4.8).
+// algorithm before probePID is reached (see docs/design/crash-recovery.md).
 func probePID(pid int, expectedStart time.Time) probeResult {
 	if pid <= 0 {
 		return probeDead

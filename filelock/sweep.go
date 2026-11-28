@@ -16,7 +16,7 @@ import (
 //
 // Sweep is the cleanup mechanism for crashed or interrupted holders
 // whose markers Acquire never had reason to inspect (Acquire only
-// reclaims the slot it actively wants — see MISSION §4.10–§4.11).
+// reclaims the slot it actively wants — see docs/design/races.md).
 // In semaphore mode (n>1) markers can otherwise pile up indefinitely
 // if a holder crashes and the next caller happens to find a different
 // free slot.
@@ -44,10 +44,10 @@ import (
 // before removing — only deleting when the second read returns the
 // same identity as the first. This catches the obvious race where
 // another caller's takeover renames a fresh marker into place between
-// our check and our remove. Without [flock] advisory locking (planned
-// for the ubgo/flock sister module) Sweep cannot be perfectly
+// our check and our remove. Without kernel advisory locking (what
+// the ubgo/lock/flock sister module uses) Sweep cannot be perfectly
 // race-free; the failure modes are bounded and recoverable
-// (MISSION §4.11):
+// (docs/design/races.md):
 //
 //   - Sweep removes a fresh marker → next Acquire creates a new one,
 //     no correctness loss.

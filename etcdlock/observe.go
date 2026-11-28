@@ -49,9 +49,9 @@ func WithLogger(l *slog.Logger) Option {
 
 // WithTraceIDExtractor installs a function that pulls a TraceID
 // out of the acquire context. The returned ID, when non-empty, is
-// stored as the etcd lock key's value (alongside the session ID)
-// so operators inspecting `etcdctl get <key>` see the trace that
-// originated the lock.
+// stored as the etcd lock key's value ("trace:<id>"; the value is
+// empty otherwise) so operators inspecting `etcdctl get <key>` see
+// the trace that originated the lock.
 func WithTraceIDExtractor(ext TraceIDExtractor) Option {
 	return func(c *config) { c.observe.traceID = ext }
 }

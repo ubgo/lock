@@ -251,3 +251,47 @@ func TestAcquireRespectsCancelledContext(t *testing.T) {
 		t.Fatalf("got %v, want context.Canceled", err)
 	}
 }
+
+// Each Acquire runs on its own pooled connection (session), and
+// Postgres advisory locks are reentrant only within one session, so a
+// second Acquire of the same name from the same process, the same
+// Lock or the same Factory is refused while the first Holder lives.
+func TestNotReentrant(t *testing.T) {
+	p := pool(t)
+	locks := pglock.NewFactory(p)
+	h, err := locks.Acquire(context.Background(), "reentrant")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	defer func() { _ = h.Release() }()
+	if _, err := locks.Acquire(context.Background(), "reentrant"); !errors.Is(err, pglock.ErrLocked) {
+		t.Fatalf("second Acquire = %v, want ErrLocked", err)
+	}
+	l := pglock.New(p, "reentrant")
+	if _, err := l.Acquire(context.Background()); !errors.Is(err, pglock.ErrLocked) {
+		t.Fatalf("Lock.Acquire while held = %v, want ErrLocked", err)
+	}
+}
+
+// Regression: releasing with a context that is already cancelled (the
+// usual case for WithLock when fn ran until a deadline) used to fail
+// the pg_advisory_unlock call and then return the connection to the
+// pool with the advisory lock still held by its session, so the name
+// stayed locked for as long as that pooled connection lived.
+func TestReleaseWithCancelledContextFreesTheLock(t *testing.T) {
+	p := pool(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	h, err := pglock.New(p, "cancelled-release").Acquire(ctx)
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	cancel()
+	_ = h.ReleaseContext(ctx) // may report the cancelled context
+
+	other := pool(t) // a different pool, so a different session
+	h2, err := pglock.New(other, "cancelled-release").Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("Acquire after a cancelled release = %v, want the lock to be free", err)
+	}
+	_ = h2.Release()
+}

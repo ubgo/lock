@@ -16,11 +16,9 @@ pattern, the right fix is to refactor into private `xxxLocked()`
 helpers that document "caller must hold the lock", not to paper
 over it with library magic.
 
-**Exception**: `pglock` is reentrant by default because Postgres
-advisory locks are natively reentrant at the protocol level. We
-don't fight Postgres; we document the asymmetry instead.
+Every backend follows this, `pglock` included: Postgres advisory locks are reentrant within one session, but pglock takes a separate connection for every Acquire, so a second Acquire of a held name returns `ErrLocked`.
 
-If you need reentrancy across the family, this isn't the library.
+If you need reentrancy, this isn't the library.
 
 ## Wait/block APIs
 
@@ -31,9 +29,7 @@ contention. There is no `WaitForLock` variant. Reasoning:
 
 1. The dominant use case is "skip if already running" (cron
    singleton). Blocking is the wrong default.
-2. If you DO want a deadline, wrap with
-   `context.WithTimeout` — but a marker lock isn't the right
-   tool for "serialize long work"; reach for a queue.
+2. If you DO want to wait up to a deadline, retry `Acquire` in a loop until a `context.WithTimeout` expires (a deadline alone does not make `Acquire` wait) — but a lock isn't the right tool for "serialize long work"; reach for a queue.
 3. Wait-for-lock semantics turn correctness questions into
    timing questions, which is harder to reason about.
 
@@ -84,15 +80,14 @@ no extra service to run).
 
 > The library starts a goroutine that auto-extends your lease.
 
-We don't bake goroutines into the lock library. Reasons:
+By default no backend starts a renewal goroutine for you. Two exceptions, both explicit: `pgleaselock`'s opt-in `WithRenewInterval` (it stops on Release and reports a lost lease on `Holder.Lost()`), and `etcdlock`, whose etcd session keeps its lease alive by design until Release. Reasons for the default:
 
 1. Lifecycle questions: when does the goroutine stop? Tied to
    ctx? To the holder? To the process?
 2. Backpressure: what if the renewal blocks?
 3. Errors: how does the goroutine signal failure to your code?
 
-Instead, `Holder.Extend(ctx)` is exposed and you choose when to
-call it. See [`snippets.md` §5](./snippets.md#5-long-running-job-that-auto-extends-its-lease)
+Instead, `Holder.Extend(ctx)` is exposed (redislock, pgleaselock) and you choose when to call it. See [`snippets.md` §5](./snippets.md#5-long-running-job-that-auto-extends-its-lease)
 for the recommended pattern.
 
 ## Replication / multi-region locks

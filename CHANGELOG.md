@@ -12,10 +12,25 @@ each module also has its own per-module CHANGELOG.
 
 ## [Unreleased]
 
+### Fixed
+
+- `flock`: `Release` no longer deletes the lock file. Deleting it after unlocking let a process that had just opened the file lock the old, unlinked inode while the next caller created and locked a new file at the same path, so two (or more) holders ran at once under contention; a new test reproduces it. Lock files now stay in the directory (one empty file per name and slot).
+- `pglock`: a `Release` / `ReleaseContext` whose `pg_advisory_unlock` fails (typically because the context is already cancelled, as with `WithLock` after the work hit its deadline) now closes the connection instead of returning it to the pool. Before, the pooled session kept the advisory lock, so the name stayed locked for as long as that connection lived.
+- `etcdlock`: the lease keepalive no longer stops when the context passed to `Acquire` ends. The session was built on that context, so a Holder acquired with a short request or timeout context lost its lock one TTL later while still believing it held it. The lease is now granted with the Acquire context and kept alive until `Release`.
+- `memlock`: options passed to `NewFactory` were discarded, so `memlock.NewFactory(memlock.WithMaxConcurrent(n))` silently gave a singleton; they are now the defaults for every call, as in the other backends.
+
+### Changed
+
+- Docs and doc comments now match the code. Every backend has semaphore mode (`WithMaxConcurrent`) and fencing tokens (pages had called them missing or planned for flock, redislock, pglock and etcdlock); every backend except memlock has the observability hooks; pglock is not reentrant (each Acquire uses its own connection; a test now covers it); each backend's concrete methods return their own `ErrLocked` and only `AsLocker()` returns `lock.ErrLocked`; flock locks belong to the open file on every platform; the pg_locks query for a pglock key uses `classid` and `objid`; etcdlock has no fairness (it uses `TryLock`) and its token is the revision at which the lock was won; the gocronlock example passes `AsLocker()`; spans cover Acquire only; a deadline does not make `Acquire` wait; stale references to a `MISSION` document and to `ubgo/locker` are gone; CONTRIBUTING names this repository.
+
+## [v0.1.1] - 2026-11-28
+
+The module proxy's copy of the root module at `v0.1.0` does not contain `observe.go`, so backends that call the observability hooks did not build for consumers outside this repository. `v0.1.1` is the first root version with `MetricsRecorder`, `SpanStarter`, `TraceIDExtractor` and the `Outcome*` constants, and every backend now requires it (`filelock`, `flock`, `redislock`, `pglock`, `etcdlock`, `memlock`, `contrib/gocronlock` at `<dir>/v0.1.1`; `pgleaselock` at `pgleaselock/v0.1.1` and later).
+
 ### Added
 
-- New module `github.com/ubgo/lock/pgleaselock` (tag `pgleaselock/v0.1.0` when released): a Postgres lease kept as a row on `database/sql`, with a stored fence that rises by one per take and never goes back, `VerifyTx` to check and hold the fence inside the caller's own transaction, `AcquireAll` for several leases in sorted order, auto-renew, and an explicit idempotent `Migrate`. It holds no connection between calls and imports no driver. `pglock` is unchanged; the README's "Which Postgres backend" section says when to pick which.
-- `pgleaselock`: a refused `Acquire` or `AcquireAll` returns a `*LeaseError` (unwrapping to `ErrLocked`) that names the held key, its fence, expiry and owner, read in the same statement, so a caller can report which resource is busy and until when without an extra, racy `Inspect`.
+- New module `github.com/ubgo/lock/pgleaselock` (tags `pgleaselock/v0.1.0`, `v0.1.1`, `v0.1.2`): a Postgres lease kept as a row on `database/sql`, with a stored fence that rises by one per take and never goes back, `VerifyTx` to check and hold the fence inside the caller's own transaction, `AcquireAll` for several leases in sorted order, auto-renew, and an explicit idempotent `Migrate`. It holds no connection between calls and imports no driver. `pglock` is unchanged; the README's "Which Postgres backend" section says when to pick which.
+- `pgleaselock` v0.1.2: a refused `Acquire` or `AcquireAll` returns a `*LeaseError` (unwrapping to `ErrLocked`) that names the held key, its fence, expiry and owner, read in the same statement, so a caller can report which resource is busy and until when without an extra, racy `Inspect`.
 
 ### Changed
 
@@ -45,5 +60,6 @@ each module also has its own per-module CHANGELOG.
 | `github.com/ubgo/lock/memlock` | `memlock/v0.1.0` | In-memory (tests) |
 | `github.com/ubgo/lock/contrib/gocronlock` | `contrib/gocronlock/v0.1.0` | gocron v2 adapter |
 
-[Unreleased]: https://github.com/ubgo/lock/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ubgo/lock/compare/v0.1.1...HEAD
+[v0.1.1]: https://github.com/ubgo/lock/releases/tag/v0.1.1
 [v0.1.0]: https://github.com/ubgo/lock/releases/tag/v0.1.0
