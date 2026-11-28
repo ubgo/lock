@@ -12,7 +12,7 @@ github.com/dgryski/go-rendezvous v0.0.0-20200823014737-9f7001d12a5f h1:lO4WD4F/r
 github.com/dgryski/go-rendezvous v0.0.0-20200823014737-9f7001d12a5f/go.mod h1:cuUVRXasLTGF7a8hSLbxyZXjz+1KgoB3wDUb6vlszIc=
 github.com/redis/go-redis/v9 v9.7.3 h1:YpPyAayJV+XErNsatSElgRZZVCwXX9QzkKYNvO7x0wM=
 github.com/redis/go-redis/v9 v9.7.3/go.mod h1:bGUrSggJ9X9GUmZpZNEOQKaANxSGgOEBRltRTZHSvrA=
-github.com/ubgo/lock v0.1.0 h1:ovUKuRNbHSYDZ47nIfdBlEOawfBRiQ7rsNwYZigy57k=
-github.com/ubgo/lock v0.1.0/go.mod h1:VxT6hcWSMOXHe/OrdWLqLw6wXZ6RMt2kiKCyQdLwO04=
+github.com/ubgo/lock v0.1.1 h1:naodYlua59j6DoLWllXVtVh+YyWGP/bR/RmE0fBWwo0=
+github.com/ubgo/lock v0.1.1/go.mod h1:VxT6hcWSMOXHe/OrdWLqLw6wXZ6RMt2kiKCyQdLwO04=
 github.com/yuin/gopher-lua v1.1.1 h1:kYKnWBjvbNP4XLT3+bPEwAXJx262OhaHDWDVOPjL46M=
 github.com/yuin/gopher-lua v1.1.1/go.mod h1:GBR0iDaNXjAgGg9zfCvksxSRnQx76gclCIb7kdAd1Pw=

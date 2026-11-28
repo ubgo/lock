@@ -4,7 +4,7 @@ go 1.24
 
 require (
 	github.com/jackc/pgx/v5 v5.7.1
-	github.com/ubgo/lock v0.1.0
+	github.com/ubgo/lock v0.1.1
 )
 
 require (
