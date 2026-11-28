@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [v0.1.3] - 2026-11-28
+
 ### Fixed
 
 - A release no longer depends on a context that may have ended. `Release()` runs on its own background context bounded by 5s; `ReleaseContext(ctx)` runs the unlock and the lease revoke on a context detached from ctx and bounded by 5s, returns the real result when ctx was already done, and stops waiting (the release finishes in the background) if ctx ends mid-release. The `AsLocker` adapter's `Release()` no longer uses the context passed to `Acquire`. Before, the unlock failed and Release returned an error (the session close still revoked the lease). The lease is now revoked with the bounded context instead of `Session.Close`'s TTL-long one.

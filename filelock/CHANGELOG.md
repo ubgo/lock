@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.1.2] - 2026-11-28
+
 ### Fixed
 
 - `Release` no longer deletes another holder's marker. Each marker now carries a random `owner=` id, and `Release` deletes it only if it is still its own; otherwise it leaves the file alone and returns the new `ErrLockLost`. Before, a holder whose marker had been taken over as stale (a stale window shorter than its run) deleted the new holder's marker on release, and a third caller could acquire while the second still ran.

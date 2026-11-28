@@ -12,6 +12,8 @@ each module also has its own per-module CHANGELOG.
 
 ## [Unreleased]
 
+## [v0.1.2] - 2026-11-28
+
 ### Added
 
 - Root module: the release rule, written once on `lock.ReleaseTimeout` (5s): `Release()` never depends on a context, `ReleaseContext(ctx)` bounds the wait but always attempts the release on a detached, bounded context. Optional interfaces `lock.ContextReleaser` and `lock.LossNotifier` (`Lost()` / `Err()`) with helpers `lock.ReleaseContext(ctx, h)`, `lock.Lost(h)` and `lock.LostErr(h)`, so code written against `lock.Holder` can release with a context and learn of a lost lock on every backend that supports it. Backends satisfy the interfaces structurally and do not need this root version.
