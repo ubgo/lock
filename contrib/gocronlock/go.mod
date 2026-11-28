@@ -7,7 +7,7 @@ go 1.24
 // lines below pin the published versions.
 require (
 	github.com/go-co-op/gocron/v2 v2.21.1
-	github.com/ubgo/lock v0.1.1
+	github.com/ubgo/lock v0.1.2
 )
 
 require (

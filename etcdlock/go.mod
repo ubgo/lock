@@ -3,7 +3,7 @@ module github.com/ubgo/lock/etcdlock
 go 1.24
 
 require (
-	github.com/ubgo/lock v0.1.1
+	github.com/ubgo/lock v0.1.2
 	go.etcd.io/etcd/api/v3 v3.5.16
 	go.etcd.io/etcd/client/v3 v3.5.16
 )
