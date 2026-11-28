@@ -5,7 +5,7 @@ go 1.24
 require (
 	github.com/alicebob/miniredis/v2 v2.34.0
 	github.com/redis/go-redis/v9 v9.7.3
-	github.com/ubgo/lock v0.1.1
+	github.com/ubgo/lock v0.1.2
 )
 
 require (
