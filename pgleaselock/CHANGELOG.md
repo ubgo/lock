@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [v0.1.4] - 2026-12-06
+
 ### Added
 
 - `Contribution` and `Factory.Contribution`: the lease table as a `github.com/ubgo/sqlb/contrib/migrate` contribution, owner `ubgo/lock/pgleaselock` (`@<table>` appended for a table set with `WithTable`), generation 1. An application on sqlb's auto mode passes it in its one `migrate.Auto` call, so the lease table is on the application's one ledger and a later change to it is a declared change, not a hand-written one.
