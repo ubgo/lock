@@ -79,7 +79,7 @@ CREATE TABLE IF NOT EXISTS ubgo_lock_leases (
 | `Release` | Sets `expires_at = NULL` where the fence is still ours. The row and the fence stay. |
 | `VerifyTx` | `SELECT fence, expires_at ... FOR SHARE` inside your transaction, then compares. |
 | `AcquireAll` | One transaction: the `Acquire` statement for each name in sorted order; any `ErrLocked` rolls everything back and is returned as a `*LeaseError` for the first held key in sorted order. |
-| `Migrate` | `migrate.Auto` from [sqlb](https://github.com/ubgo/sqlb/blob/main/contrib/migrate/README.md#auto-mode) over the declared table: creates it on a fresh database, records an existing one, under the ledger `sqlb_migrations` and its lock. |
+| `Migrate` | `migrate.Auto` from [sqlb](https://github.com/ubgo/sqlb/blob/main/contrib/migrate/README.md#auto-mode) over the declared table: creates it on a fresh database, records an existing one, under the ledger `sqlb_migrations` (in the lease table's schema for a schema-qualified name) and its lock. |
 
 **Never waits on another transaction.** Because the row is locked with `SKIP LOCKED`, a row held by someone's fenced transaction counts as taken: `Acquire` returns `ErrLocked` at once instead of waiting. This also means an abandoned `Acquire` (context cancelled, client gone) cannot sit on the server and take the lease later.
 

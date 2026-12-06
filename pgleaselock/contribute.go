@@ -131,22 +131,33 @@ func Contribution(opts ...Option) (migrate.Contribution, error) {
 	return contribution(applyOptions(defaultConfig(), opts))
 }
 
+// migrateConfig is the configuration Migrate runs Auto with for the table
+// cfg names: contrib/migrate's default ledger, sqlb_migrations, beside the
+// lease table, in its schema when the name is schema-qualified (so the role
+// needs CREATE on that schema only) and else where the search_path
+// resolves it, under the ledger's default lock.
+func migrateConfig(cfg config) migrate.Config {
+	return migrate.Config{Dialect: pg.Dialect{}, Ledger: migrate.LedgerConfig{Schema: splitTable(cfg.table).Schema}}
+}
+
 // Migrate brings the lease table to this release's declaration with
 // migrate.Auto over [Contribution]: on a fresh database it creates the
 // table; on one an earlier release migrated it records the table as it is
-// and runs nothing. The ledger is contrib/migrate's default,
-// sqlb_migrations in the connection's search_path schema, under its
+// and runs nothing. The ledger is contrib/migrate's default table,
+// sqlb_migrations, in the lease table's schema for a schema-qualified
+// [WithTable] and else in the connection's search_path schema, under its
 // default lock, so concurrent calls from many processes are safe and an
 // application's own Auto on that ledger shares its rows. Only [WithTable]
 // matters among opts. The schema of a schema-qualified table must already
 // exist. A database a newer release migrated with a breaking change is
 // refused (migrate.ErrNewerDatabase).
 func Migrate(ctx context.Context, db *sql.DB, opts ...Option) error {
-	c, err := Contribution(opts...)
+	cfg := applyOptions(defaultConfig(), opts)
+	c, err := contribution(cfg)
 	if err != nil {
 		return err
 	}
-	if _, err := migrate.Auto(ctx, db, migrate.Config{Dialect: pg.Dialect{}}, c); err != nil {
+	if _, err := migrate.Auto(ctx, db, migrateConfig(cfg), c); err != nil {
 		return fmt.Errorf("pgleaselock: migrate: %w", err)
 	}
 	return nil

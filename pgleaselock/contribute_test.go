@@ -39,10 +39,14 @@ func installReleased(t *testing.T, db *sql.DB, table string) {
 // the test's own.
 type ledgerRow struct{ owner, name, kind string }
 
-// ledgerRows reads every row of table, the ledger, in order.
+// ledgerRows reads every row of table, the ledger (a bare name, or one
+// already quoted), in order.
 func ledgerRows(t *testing.T, db *sql.DB, table string) []ledgerRow {
 	t.Helper()
-	rows, err := db.Query(`SELECT owner, name, kind FROM "` + table + `" ORDER BY seq`)
+	if !strings.HasPrefix(table, `"`) {
+		table = `"` + table + `"`
+	}
+	rows, err := db.Query(`SELECT owner, name, kind FROM ` + table + ` ORDER BY seq`)
 	if err != nil {
 		t.Fatalf("read ledger: %v", err)
 	}
@@ -87,25 +91,29 @@ func useLease(t *testing.T, db *sql.DB, opts ...pgleaselock.Option) {
 
 // TestMigrate_TheReleasedTableIsAdopted runs Migrate on tables the
 // current release made, with no ledger: the default name, a custom name,
-// a schema-qualified one and a 63-byte name (whose fence check Postgres
-// named by cutting the table name). Each is recorded with no change, one
-// state row under its owner, and a second Migrate writes nothing.
+// an upper-case one (quoted as written), a schema-qualified one and a
+// 63-byte name (whose fence check Postgres named by cutting the table
+// name). Each is recorded with no change, one state row under its owner,
+// and a second Migrate writes nothing. The schema-qualified table's ledger
+// is in its own schema, and nothing of it is in the search_path schema.
 func TestMigrate_TheReleasedTableIsAdopted(t *testing.T) {
 	db := openDB(t)
-	if _, err := db.Exec(`CREATE SCHEMA app_` + schemaSuffix(t, db)); err != nil {
+	app := "app_" + schemaSuffix(t, db)
+	if _, err := db.Exec(`CREATE SCHEMA ` + app); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _, _ = db.Exec(`DROP SCHEMA ` + app + ` CASCADE`) })
 	long := strings.Repeat("l", 63)
 	cases := []struct {
-		table, sqlName, owner string
+		table, sqlName, owner, ledger string
 	}{
-		{pgleaselock.DefaultTable, `"ubgo_lock_leases"`, pgleaselock.Owner},
-		{"custom_leases", `"custom_leases"`, pgleaselock.Owner + "@custom_leases"},
-		{"app_" + schemaSuffix(t, db) + ".leases", `"app_` + schemaSuffix(t, db) + `"."leases"`, pgleaselock.Owner + "@app_" + schemaSuffix(t, db) + ".leases"},
-		{long, `"` + long + `"`, pgleaselock.Owner + "@" + long},
+		{pgleaselock.DefaultTable, `"ubgo_lock_leases"`, pgleaselock.Owner, ""},
+		{"custom_leases", `"custom_leases"`, pgleaselock.Owner + "@custom_leases", ""},
+		{"Leases", `"Leases"`, pgleaselock.Owner + "@Leases", ""},
+		{app + ".leases", `"` + app + `"."leases"`, pgleaselock.Owner + "@" + app + ".leases", app},
+		{long, `"` + long + `"`, pgleaselock.Owner + "@" + long, ""},
 	}
-	t.Cleanup(func() { _, _ = db.Exec(`DROP SCHEMA app_` + schemaSuffix(t, db) + ` CASCADE`) })
-	var want []string
+	want := map[string][]string{}
 	for _, c := range cases {
 		installReleased(t, db, c.sqlName)
 		opt := pgleaselock.WithTable(c.table)
@@ -120,18 +128,32 @@ func TestMigrate_TheReleasedTableIsAdopted(t *testing.T) {
 		if err := pgleaselock.Migrate(ctx, db, opt); err != nil {
 			t.Fatalf("%s: Migrate: %v", c.table, err)
 		}
-		want = append(want, c.owner+":state")
-		if got := kinds(ledgerRows(t, db, migrate.DefaultLedgerTable)); got != strings.Join(want, " ") {
-			t.Fatalf("%s: ledger after adoption:\n got %s\nwant %s", c.table, got, strings.Join(want, " "))
+		want[c.ledger] = append(want[c.ledger], c.owner+":state")
+		ledger := ledgerName(c.ledger)
+		if got := kinds(ledgerRows(t, db, ledger)); got != strings.Join(want[c.ledger], " ") {
+			t.Fatalf("%s: ledger %s after adoption:\n got %s\nwant %s", c.table, ledger, got, strings.Join(want[c.ledger], " "))
 		}
 		if err := pgleaselock.Migrate(ctx, db, opt); err != nil {
 			t.Fatalf("%s: second Migrate: %v", c.table, err)
 		}
-		if got := kinds(ledgerRows(t, db, migrate.DefaultLedgerTable)); got != strings.Join(want, " ") {
-			t.Fatalf("%s: a second Migrate wrote rows:\n got %s\nwant %s", c.table, got, strings.Join(want, " "))
+		if got := kinds(ledgerRows(t, db, ledger)); got != strings.Join(want[c.ledger], " ") {
+			t.Fatalf("%s: a second Migrate wrote rows:\n got %s\nwant %s", c.table, got, strings.Join(want[c.ledger], " "))
 		}
 		useLease(t, db, opt)
 	}
+	// The search_path ledger holds only the unqualified tables' rows.
+	if got := kinds(ledgerRows(t, db, ledgerName(""))); got != strings.Join(want[""], " ") {
+		t.Fatalf("search_path ledger:\n got %s\nwant %s", got, strings.Join(want[""], " "))
+	}
+}
+
+// ledgerName is the quoted ledger table in schema, or where the
+// search_path resolves it when schema is empty.
+func ledgerName(schema string) string {
+	if schema == "" {
+		return `"` + migrate.DefaultLedgerTable + `"`
+	}
+	return `"` + schema + `"."` + migrate.DefaultLedgerTable + `"`
 }
 
 // schemaSuffix is a name part unique to the test's database, for a
@@ -249,4 +271,36 @@ func TestGenerations(t *testing.T) {
 		t.Fatal(err)
 	}
 	migratetest.Generations(t, "testdata/generations.txt", pg.Dialect{}, c)
+}
+
+// TestMigrate_FreshUpperCaseAndNamedSchema creates "Leases" in the
+// search_path schema and "Leases" in a named schema on an empty database:
+// each table is quoted as written, its ledger rows land beside it (the
+// named schema's ledger in that schema), a second Migrate writes nothing,
+// and a lease works on each.
+func TestMigrate_FreshUpperCaseAndNamedSchema(t *testing.T) {
+	db := openDB(t)
+	app := "app_" + schemaSuffix(t, db)
+	if _, err := db.Exec(`CREATE SCHEMA ` + app); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = db.Exec(`DROP SCHEMA ` + app + ` CASCADE`) })
+	for _, c := range []struct{ table, ledger string }{{"Leases", ""}, {app + ".Leases", app}} {
+		opt := pgleaselock.WithTable(c.table)
+		for range 2 {
+			if err := pgleaselock.Migrate(ctx, db, opt); err != nil {
+				t.Fatalf("%s: %v", c.table, err)
+			}
+		}
+		owner := pgleaselock.Owner + "@" + c.table
+		if got, want := kinds(ledgerRows(t, db, ledgerName(c.ledger))), owner+":change "+owner+":state"; got != want {
+			t.Fatalf("%s: ledger:\n got %s\nwant %s", c.table, got, want)
+		}
+		useLease(t, db, opt)
+	}
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace
+		WHERE c.relname = 'Leases' AND s.nspname IN (current_schema(), $1)`, app).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("tables named Leases as written: %d, %v", n, err)
+	}
 }

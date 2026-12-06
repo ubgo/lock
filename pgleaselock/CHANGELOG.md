@@ -11,7 +11,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
-- `Migrate` and `Factory.Migrate` run `migrate.Auto` over that contribution instead of their own `CREATE TABLE IF NOT EXISTS`. Still one call, safe from many processes at once; each run records itself in the ledger table `sqlb_migrations` under that ledger's lock. A table an earlier release made is adopted as it is, with no change and one ledger row. The module now requires `github.com/ubgo/sqlb` v0.1.9 and `github.com/ubgo/sqlb/contrib/migrate` v0.1.12, which have no third-party dependencies.
+- `Migrate` and `Factory.Migrate` run `migrate.Auto` over that contribution instead of their own `CREATE TABLE IF NOT EXISTS`. Still one call, safe from many processes at once; each run records itself in the ledger table `sqlb_migrations` under that ledger's lock, in the lease table's schema for a schema-qualified `WithTable` (so the role needs `CREATE` on that schema only) and else in the `search_path` schema. A table an earlier release made, under any name `WithTable` accepts (upper case and schema-qualified included), is adopted as it is, with no change and one ledger row. The module now requires `github.com/ubgo/sqlb` v0.1.9 and `github.com/ubgo/sqlb/contrib/migrate` v0.1.13, which have no third-party dependencies.
 
 ## [v0.1.3] - 2026-11-28
 

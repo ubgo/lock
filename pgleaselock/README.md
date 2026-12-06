@@ -88,7 +88,7 @@ By default expiry is computed and compared with the **database clock** (`clock_t
 
 The lease table is declared once, in Go, with [sqlb](https://github.com/ubgo/sqlb)'s `CREATE TABLE` builders, and handed to [`contrib/migrate`'s auto mode](https://github.com/ubgo/sqlb/blob/main/contrib/migrate/README.md#auto-mode) as a contribution. Both add only `github.com/ubgo/sqlb` and `github.com/ubgo/sqlb/contrib/migrate` to your build, two modules with no third-party dependency.
 
-- **On its own**, `Migrate` (or `Factory.Migrate`) is one call at startup, as before. It runs `migrate.Auto` over the lease table: a fresh database gets the table, and every run records what it did in the ledger table `sqlb_migrations`, under that ledger's lock, so many processes may call it at once.
+- **On its own**, `Migrate` (or `Factory.Migrate`) is one call at startup, as before. It runs `migrate.Auto` over the lease table: a fresh database gets the table, and every run records what it did in the ledger table `sqlb_migrations`, under that ledger's lock, so many processes may call it at once. The ledger sits beside the lease table: in its schema for `WithTable("app.leases")`, so the role needs `CREATE` on that schema only, and else in the connection's `search_path` schema.
 - **In an application on auto mode**, pass `Contribution` to your one `migrate.Auto` call beside your own modules' contributions, so the whole database is on one ledger, and do not call `Migrate`:
 
 ```go
