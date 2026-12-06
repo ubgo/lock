@@ -1,0 +1,3 @@
+# Each owner's generation and state checksum, per engine, written by migratetest.Generations.
+# A state that changes needs a higher generation; rewrite this file with SQLB_UPDATE_GENERATIONS=1.
+"ubgo/lock/pgleaselock" postgres 1 d1:40f8ccf534a1b7afd3a73c76c35c7ec4fb32121de23bf06e001243a92fa79679

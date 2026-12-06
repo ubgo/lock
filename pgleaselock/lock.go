@@ -49,38 +49,6 @@ func WithLock(ctx context.Context, l *Lock, fn func(context.Context) error, opts
 	return fn(ctx)
 }
 
-// Migrate creates the lease table if it does not exist. It is
-// idempotent and safe to run from many processes at once (it takes a
-// transaction-scoped advisory lock while creating). Only [WithTable]
-// matters among opts. The schema of a schema-qualified table must
-// already exist.
-func Migrate(ctx context.Context, db *sql.DB, opts ...Option) (err error) {
-	cfg := applyOptions(defaultConfig(), opts)
-	table, err := quoteTable(cfg.table)
-	if err != nil {
-		return err
-	}
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("pgleaselock: migrate: begin: %w", err)
-	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-		}
-	}()
-	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", "pgleaselock:migrate:"+cfg.table); err != nil {
-		return fmt.Errorf("pgleaselock: migrate: lock: %w", err)
-	}
-	if _, err = tx.ExecContext(ctx, fmt.Sprintf(createTableSQL, table)); err != nil {
-		return fmt.Errorf("pgleaselock: migrate: create table: %w", err)
-	}
-	if err = tx.Commit(); err != nil {
-		return fmt.Errorf("pgleaselock: migrate: commit: %w", err)
-	}
-	return nil
-}
-
 // isLocked reports whether err is (or wraps) ErrLocked.
 func isLocked(err error) bool { return errors.Is(err, ErrLocked) }
 

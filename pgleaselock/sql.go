@@ -44,15 +44,6 @@ func clockExpr(param string) string {
 	return "COALESCE(" + param + "::timestamptz, clock_timestamp())"
 }
 
-const createTableSQL = `CREATE TABLE IF NOT EXISTS %s (
-	name        text        PRIMARY KEY,
-	fence       bigint      NOT NULL CHECK (fence > 0),
-	owner       text        NOT NULL DEFAULT '',
-	expires_at  timestamptz,
-	acquired_at timestamptz NOT NULL,
-	updated_at  timestamptz NOT NULL
-)`
-
 // acquireSQL takes the row over when the previous lease is released
 // (expires_at NULL) or expired, raising the fence by one, or inserts it
 // with fence 1 when the key is new. It returns one row: taken = true

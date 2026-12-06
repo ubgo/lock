@@ -12,6 +12,10 @@ each module also has its own per-module CHANGELOG.
 
 ## [Unreleased]
 
+### Added
+
+- `pgleaselock`: `Contribution` hands the lease table to sqlb's auto mode (`github.com/ubgo/sqlb/contrib/migrate`), so an application that runs one `migrate.Auto` has the lease table on its one ledger; `Migrate` is that same `Auto` call for an application that uses pgleaselock alone, and adopts a table an earlier release made with no change. See `pgleaselock/CHANGELOG.md`.
+
 ## [v0.1.2] - 2026-11-28
 
 ### Added

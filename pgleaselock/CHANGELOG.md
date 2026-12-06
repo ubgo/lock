@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `Contribution` and `Factory.Contribution`: the lease table as a `github.com/ubgo/sqlb/contrib/migrate` contribution, owner `ubgo/lock/pgleaselock` (`@<table>` appended for a table set with `WithTable`), generation 1. An application on sqlb's auto mode passes it in its one `migrate.Auto` call, so the lease table is on the application's one ledger and a later change to it is a declared change, not a hand-written one.
+- `Owner` and `Generation` constants.
+
+### Changed
+
+- `Migrate` and `Factory.Migrate` run `migrate.Auto` over that contribution instead of their own `CREATE TABLE IF NOT EXISTS`. Still one call, safe from many processes at once; each run records itself in the ledger table `sqlb_migrations` under that ledger's lock. A table an earlier release made is adopted as it is, with no change and one ledger row. The module now requires `github.com/ubgo/sqlb` v0.1.9 and `github.com/ubgo/sqlb/contrib/migrate` v0.1.12, which have no third-party dependencies.
+
 ## [v0.1.3] - 2026-11-28
 
 ### Fixed
