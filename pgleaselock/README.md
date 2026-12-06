@@ -78,11 +78,30 @@ Each lock name is one row:
 - **Release** sets `expires_at` to `NULL` and keeps the row, so the fence survives and the next taker gets fence + 1.
 - **VerifyTx** runs `SELECT ... FOR SHARE` on the lease row inside your transaction. It fails with a typed error when the fence is not yours (`ErrLockLost`) or the lease is no longer live (`ErrLeaseExpired`). On success the row stays locked until your transaction ends, so no one can take the lease over before your writes commit, even if the lease expires in the meantime.
 
-No call keeps a connection: each is one short statement, or one short transaction for `AcquireAll` and `Migrate`. That makes it safe behind a pooler in transaction mode and for jobs that span many transactions.
+No call keeps a connection: each is one short statement, or one short transaction for `AcquireAll` (and `Migrate`'s few, one per change). That makes it safe behind a pooler in transaction mode and for jobs that span many transactions.
 
 ### Clock
 
 By default expiry is computed and compared with the **database clock** (`clock_timestamp()`). Every client on every host reads the same clock, so clock skew between application hosts cannot let two holders both believe they hold the lease. `WithClock(fn)` replaces it with a Go function for tests that need to move time without sleeping. Never mix clocks between processes that share a table.
+
+## The table and auto mode
+
+The lease table is declared once, in Go, with [sqlb](https://github.com/ubgo/sqlb)'s `CREATE TABLE` builders, and handed to [`contrib/migrate`'s auto mode](https://github.com/ubgo/sqlb/blob/main/contrib/migrate/README.md#auto-mode) as a contribution. Both add only `github.com/ubgo/sqlb` and `github.com/ubgo/sqlb/contrib/migrate` to your build, two modules with no third-party dependency.
+
+- **On its own**, `Migrate` (or `Factory.Migrate`) is one call at startup, as before. It runs `migrate.Auto` over the lease table: a fresh database gets the table, and every run records what it did in the ledger table `sqlb_migrations`, under that ledger's lock, so many processes may call it at once. The ledger sits beside the lease table: in its schema for `WithTable("app.leases")`, so the role needs `CREATE` on that schema only, and else in the connection's `search_path` schema.
+- **In an application on auto mode**, pass `Contribution` to your one `migrate.Auto` call beside your own modules' contributions, so the whole database is on one ledger, and do not call `Migrate`:
+
+```go
+leases, err := pgleaselock.Contribution(pgleaselock.WithTable("app_leases")) // the options the locks use
+if err != nil {
+    return err
+}
+_, err = migrate.Auto(ctx, db, migrate.Config{Dialect: pg.Dialect{}}, orders.Contribution(), leases)
+```
+
+The ledger owner is `ubgo/lock/pgleaselock`, and `ubgo/lock/pgleaselock@<table>` for a table set with `WithTable`, so two lease tables in one database are two owners. Its `Generation` is 1, the table every release has created; a later change to the table raises it and becomes a change auto mode applies, instead of a statement you write.
+
+**Upgrading.** A table an earlier release made with `CREATE TABLE IF NOT EXISTS` has no ledger row. The first `Migrate` or `Auto` of this release finds it equal to the declaration, changes nothing and records it with one row; later runs write nothing. An older release's `Migrate` still starts beside it: it only creates the table if it is missing.
 
 ## Which Postgres backend: `pglock` or `pgleaselock`?
 
@@ -109,11 +128,13 @@ By default expiry is computed and compared with the **database clock** (`clock_t
 ```go
 // Setup
 func Migrate(ctx context.Context, db *sql.DB, opts ...Option) error
+func Contribution(opts ...Option) (migrate.Contribution, error)
 func NewFactory(db *sql.DB, opts ...Option) *Factory
 func New(db *sql.DB, name string, opts ...Option) *Lock
 
 // Factory
 func (f *Factory) Migrate(ctx context.Context) error
+func (f *Factory) Contribution() (migrate.Contribution, error)
 func (f *Factory) Acquire(ctx context.Context, name string, opts ...Option) (*Holder, error)
 func (f *Factory) AcquireAll(ctx context.Context, names []string, opts ...Option) (*Group, error)
 func (f *Factory) WithLock(ctx context.Context, name string, fn func(context.Context) error, opts ...Option) error

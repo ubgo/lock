@@ -2,7 +2,8 @@
 // with an expiry time and a stored fencing token, on database/sql.
 //
 // Each lock name is one row in a table you create once with
-// [Factory.Migrate]:
+// [Factory.Migrate], or with your application's one migrate.Auto call
+// from github.com/ubgo/sqlb/contrib/migrate, passing [Contribution]:
 //
 //	name        text PRIMARY KEY
 //	fence       bigint       -- +1 on every successful take, never goes back

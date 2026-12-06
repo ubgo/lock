@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"time"
+
+	"github.com/ubgo/sqlb/contrib/migrate"
 )
 
 // Factory holds the *sql.DB and shared options for many lock names.
@@ -19,10 +21,17 @@ func NewFactory(db *sql.DB, opts ...Option) *Factory {
 	return &Factory{db: db, defaults: applyOptions(defaultConfig(), opts)}
 }
 
-// Migrate creates the factory's lease table if it does not exist. See
-// the package-level [Migrate].
+// Migrate brings the factory's lease table to this release's
+// declaration. See the package-level [Migrate].
 func (f *Factory) Migrate(ctx context.Context) error {
 	return Migrate(ctx, f.db, WithTable(f.defaults.table))
+}
+
+// Contribution is the factory's lease table as a contrib/migrate
+// contribution, for an application's one migrate.Auto call. See the
+// package-level [Contribution].
+func (f *Factory) Contribution() (migrate.Contribution, error) {
+	return contribution(f.defaults)
 }
 
 // Acquire takes the lease for name. It returns [ErrLocked] when

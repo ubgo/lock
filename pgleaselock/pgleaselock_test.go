@@ -14,6 +14,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib" // test-only driver; the module imports none
 	"github.com/ubgo/lock"
 	"github.com/ubgo/lock/pgleaselock"
+	"github.com/ubgo/sqlb/contrib/migrate/migratetest"
 )
 
 // dsn returns the Postgres connection string for tests, or skips.
@@ -28,20 +29,19 @@ func dsn(t *testing.T) string {
 	return v
 }
 
-// openDB opens a *sql.DB through pgx's stdlib adapter.
+// openDB opens a *sql.DB through pgx's stdlib adapter on a schema of
+// the test's own (migratetest.Postgres), set as every connection's
+// search_path and dropped with its tables and migration ledger when the
+// test ends.
 func openDB(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := sql.Open("pgx", dsn(t))
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
+	db := migratetest.Postgres(t, func(dsn string) (*sql.DB, error) { return sql.Open("pgx", dsn) }, dsn(t))
 	db.SetMaxOpenConns(8)
-	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
 
-// setup opens a DB and migrates a table private to this test, dropped
-// on cleanup. It returns the DB and the table option.
+// setup opens a DB and migrates a table private to this test. It
+// returns the DB and the table option.
 func setup(t *testing.T) (*sql.DB, pgleaselock.Option) {
 	t.Helper()
 	db := openDB(t)
@@ -53,9 +53,6 @@ func setup(t *testing.T) (*sql.DB, pgleaselock.Option) {
 	if err := pgleaselock.Migrate(context.Background(), db, opt); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	t.Cleanup(func() {
-		_, _ = db.Exec(`DROP TABLE IF EXISTS "` + table + `"`)
-	})
 	return db, opt
 }
 
