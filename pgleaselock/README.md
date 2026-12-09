@@ -259,6 +259,19 @@ PGLEASELOCK_TEST_DSN="postgres://user@localhost/db?sslmode=disable" go test -rac
 
 Each test creates and drops its own table. For unit tests of your own code, use `memlock` behind `lock.Locker`.
 
+### Simulation test
+
+`TestSimulation` plays seeded random runs of acquire, extend, release (also with an ended context), fenced writes, crashes without release and clock jumps (small steps, the exact expiry instant, past the TTL) by three workers on one lease, against a real Postgres with a fake clock. After every step it checks the result and the row against a small model of what the lease must be, and that fences and committed fenced writes never go back. Each seed replays exactly, and a failure prints the seed, the step and the operations that led there.
+
+```bash
+# default: 40 seeds x 150 steps (5 seeds with -short)
+PGLEASELOCK_TEST_DSN=... go test -run TestSimulation ./...
+# a longer run
+PGLEASELOCK_TEST_DSN=... PGLEASELOCK_SIM_SEEDS=2000 PGLEASELOCK_SIM_STEPS=300 go test -run TestSimulation ./...
+# replay the seed a failure printed
+PGLEASELOCK_TEST_DSN=... PGLEASELOCK_SIM_SEED=5 go test -run TestSimulation ./...
+```
+
 ## Sister modules
 
 | Module | When to pick |
