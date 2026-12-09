@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- `TestSimulation`: a seeded, replayable simulation test (acquire, extend, release, fenced writes, crashes and clock jumps by several workers) that checks every result and the lease row against a model after each step. It catches takeover before expiry, an Extend or Release that ignores the fence, a VerifyTx that does not lock the row, a fence that does not rise, and an Extend that revives an expired lease.
+
 ## [v0.1.5] - 2026-12-09
 
 ### Changed
