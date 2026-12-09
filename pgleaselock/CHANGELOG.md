@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- Requires `github.com/ubgo/sqlb` v0.1.10 and `github.com/ubgo/sqlb/contrib/migrate` v0.1.21 (from v0.1.9 and v0.1.13), the releases an application on sqlb's auto mode already builds with, so this module's own tests run on the versions applications get. It brings contrib/migrate's fixes since v0.1.13 to `Migrate`, among them a validation refusal that wraps the builder error it names, so `errors.Is` finds it. No change to the lease table, the API or behaviour.
+
 ## [v0.1.4] - 2026-12-06
 
 ### Added
