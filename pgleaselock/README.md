@@ -101,6 +101,8 @@ _, err = migrate.Auto(ctx, db, migrate.Config{Dialect: pg.Dialect{}}, orders.Con
 
 The ledger owner is `ubgo/lock/pgleaselock`, and `ubgo/lock/pgleaselock@<table>` for a table set with `WithTable`, so two lease tables in one database are two owners. Its `Generation` is 1, the table every release has created; a later change to the table raises it and becomes a change auto mode applies, instead of a statement you write.
 
+**Names.** The table, its key and its check carry the names [entgo.io/ent](https://entgo.io) gives them (`ubgo_lock_leases` is ent's table for the type `UbgoLockLease`), so an application that later describes its database with ent renames nothing; see [ent naming](../docs/design/ent-naming.md).
+
 **Upgrading.** A table an earlier release made with `CREATE TABLE IF NOT EXISTS` has no ledger row. The first `Migrate` or `Auto` of this release finds it equal to the declaration, changes nothing and records it with one row; later runs write nothing. An older release's `Migrate` still starts beside it: it only creates the table if it is missing.
 
 ## Which Postgres backend: `pglock` or `pgleaselock`?

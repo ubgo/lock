@@ -72,6 +72,8 @@ CREATE TABLE IF NOT EXISTS ubgo_lock_leases (
 );
 ```
 
+Its names, the table, `ubgo_lock_leases_pkey` and `ubgo_lock_leases_fence_check`, are the ones [entgo.io/ent](https://entgo.io) gives the type `UbgoLockLease`, so a later move to ent renames nothing ([ent naming](../design/ent-naming.md)).
+
 | Call | What it does in SQL |
 |---|---|
 | `Acquire` | One statement. Locks the existing row with `FOR UPDATE SKIP LOCKED`; if the lease is released or expired, sets fence = fence + 1 and a new expiry; if the name is new, inserts it with fence 1. When nothing is taken, the same statement reads the held row (no lock, no wait) and Acquire returns `ErrLocked` as a `*LeaseError` with that key's fence, expiry and owner. |

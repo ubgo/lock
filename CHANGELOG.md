@@ -14,6 +14,7 @@ each module also has its own per-module CHANGELOG.
 
 ### Changed
 
+- `pgleaselock` v0.1.7: the lease table's names are checked against entgo.io/ent's and already match, so nothing is renamed; upgrade tests from v0.1.6 and from a pre-ledger install; requires `contrib/migrate` v0.1.25. See `pgleaselock/CHANGELOG.md`.
 - `pgleaselock` v0.1.6: the lease table is declared in its own file, `table_lease.go`, one column per line; layout only, nothing in any database changes. See `pgleaselock/CHANGELOG.md`.
 - `pgleaselock`: requires `github.com/ubgo/sqlb` v0.1.10 and `contrib/migrate` v0.1.21, the releases applications on auto mode already use. See `pgleaselock/CHANGELOG.md`.
 
