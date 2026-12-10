@@ -12,8 +12,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- The lease table's names are checked against the ones entgo.io/ent gives it, so an application that later describes its database with ent renames nothing. They already match: the table `ubgo_lock_leases` is ent's table for the type `UbgoLockLease`, and its key, fence check and (Postgres 18) NOT NULL constraints are the names Postgres gives what ent writes unnamed. Measured with ent v0.14.6's own migrate engine on Postgres 17 and 18; rules and their ent source lines in [docs/design/ent-naming.md](../docs/design/ent-naming.md). **No table, index or constraint is renamed and nothing in your database changes.**
-- `TestEntNames` pins those names on a fresh install (default, custom and schema-qualified tables).
+- The lease table's names are checked against the naming convention (plural snake_case tables, indexes `<type>_<columns>`). They already follow it: the table `ubgo_lock_leases` is the plural of the type `UbgoLockLease`, and its key, fence check and (Postgres 18) NOT NULL constraints are written unnamed, so Postgres names them. Checked on Postgres 17 and 18; the convention in [docs/design/naming-convention.md](../docs/design/naming-convention.md). **No table, index or constraint is renamed and nothing in your database changes.**
+- `TestNamingConvention` pins those names on a fresh install (default, custom and schema-qualified tables).
 - Upgrade tests: `TestUpgrade_AReleasedDatabaseIsAFreshInstall` loads a database v0.1.6 migrated and used (`testdata/upgrade/postgres.sql`, made by `testdata/upgrade/gen.sh`) and `TestUpgrade_ALegacyInstallIsAFreshInstall` tables a release up to v0.1.3 made, runs this release's `Migrate`, and requires every lease row intact, no ledger row written and the catalogue of a fresh install line for line; a released lease's next take continues its fence. The same upgrades dumped with `pg_dump --schema-only` are byte-identical to a fresh install on Postgres 17 and 18.
 - The `test pgleaselock` workflow runs on Postgres 16, 17 and 18.
 

@@ -1,6 +1,6 @@
 // Command gen makes the database the upgrade fixture is dumped from, with the
-// pgleaselock release this module requires (v0.1.6, the last before ent
-// naming): the lease table under its default name, under a custom name and
+// pgleaselock release this module requires (v0.1.6, the last before the naming
+// convention check): the lease table under its default name, under a custom name and
 // schema-qualified, each migrated by that release's Migrate, with leases in
 // every state. gen.sh runs it and dumps the result into postgres.sql.
 package main
