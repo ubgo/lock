@@ -43,6 +43,7 @@ PRs out of scope:
 
 - **Stdlib-only root.** The root `go.mod` must have zero third-party `require` lines. Backends may require only what their mechanism needs.
 - **Race detector mandatory.** Every test must pass under `-race`.
+- **One file per table.** A backend that owns a database table declares it in its own `table_<name>.go` (`pgleaselock/table_lease.go`): a comment saying what one row is, then one column per line with its type, nullability and default on that line, then the key, indexes and constraints, each with a comment naming the query or rule it serves. A change to a declared table raises the module's `Generation` and rewrites `testdata/generations.txt`.
 - **Public API stability.** Once the module reaches v1.0.0, breaking changes require a major version bump and a strong rationale.
 
 ## License of contributions

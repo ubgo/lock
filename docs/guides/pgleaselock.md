@@ -59,7 +59,7 @@ func export(ctx context.Context, db *sql.DB) error {
 
 ## How it works
 
-One row per lock name in a table you create with `Migrate`, or with your application's one `migrate.Auto` call through `Contribution` (default `ubgo_lock_leases`; `WithTable` changes it, `schema.table` allowed). The table is declared in Go and is the one every release has made:
+One row per lock name in a table you create with `Migrate`, or with your application's one `migrate.Auto` call through `Contribution` (default `ubgo_lock_leases`; `WithTable` changes it, `schema.table` allowed). The table is declared in Go, in `pgleaselock/table_lease.go`, and is the one every release has made:
 
 ```sql
 CREATE TABLE IF NOT EXISTS ubgo_lock_leases (
