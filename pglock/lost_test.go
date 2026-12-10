@@ -6,13 +6,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ubgo/lock"
 	"github.com/ubgo/lock/pglock"
 )
 
 // terminateHolder ends the server session that holds key, as an
 // operator's pg_terminate_backend or a server restart would.
-func terminateHolder(t *testing.T, f *pglock.Factory, key int64) {
+func terminateHolder(t *testing.T, key int64) {
 	t.Helper()
 	p := pool(t)
 	var n int
@@ -46,7 +45,7 @@ func TestLostClosesWhenSessionEnds(t *testing.T) {
 		t.Fatalf("Err while held = %v", h.Err())
 	}
 
-	terminateHolder(t, f, h.Key())
+	terminateHolder(t, h.Key())
 	select {
 	case <-h.Lost():
 	case <-time.After(5 * time.Second):
@@ -87,7 +86,7 @@ func TestLostThroughAdapter(t *testing.T) {
 	if !ok {
 		t.Fatal("adapter holder does not implement LossNotifier")
 	}
-	terminateHolder(t, f, pglock.New(p, "lost-adapter").Key())
+	terminateHolder(t, pglock.New(p, "lost-adapter").Key())
 	select {
 	case <-ln.Lost():
 	case <-time.After(5 * time.Second):
@@ -96,7 +95,6 @@ func TestLostThroughAdapter(t *testing.T) {
 	if !errors.Is(ln.Err(), pglock.ErrLockLost) {
 		t.Fatalf("Err = %v", ln.Err())
 	}
-	var _ lock.Holder = h
 }
 
 // With the health check off nothing pings; a healthy Holder releases
