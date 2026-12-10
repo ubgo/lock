@@ -56,6 +56,7 @@ Deeper into how the family is built and why decisions were made.
   implementation.
 - [`design/observability.md`](./design/observability.md) —
   slog / Prometheus / OTel hooks on every backend except memlock; TraceID propagation into lock state (marker, key value, `application_name`, owner column).
+- [`design/ent-naming.md`](./design/ent-naming.md) — pgleaselock's table, key and check carry the names entgo.io/ent gives them, ent's rules with their source lines, and how the upgrade tests hold it.
 - [`design/races.md`](./design/races.md) — TOCTOU, NFS, PID
   reuse, sweep races, Redis failover, etcd lease expiry,
   Postgres session drops, flock lock ownership and lock-file deletion.

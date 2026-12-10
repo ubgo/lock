@@ -26,10 +26,14 @@ defaults:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["16", "17", "18"]
 
     services:
       postgres:
-        image: postgres:16
+        image: postgres:${{ matrix.postgres }}
         env:
           POSTGRES_USER: pgleaselock
           POSTGRES_PASSWORD: pgleaselock
@@ -54,11 +58,12 @@ jobs:
         run: go test -race -coverprofile=cover.out ./...
       - uses: actions/upload-artifact@v7
         with:
-          name: cover-pgleaselock
+          name: cover-pgleaselock-pg${{ matrix.postgres }}
           path: pgleaselock/cover.out
           if-no-files-found: ignore
       - uses: codecov/codecov-action@v5
         with:
           files: pgleaselock/cover.out
           flags: pgleaselock
+          name: pgleaselock-pg${{ matrix.postgres }}
           fail_ci_if_error: false

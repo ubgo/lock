@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [v0.1.7] - 2026-12-10
+
+### Changed
+
+- Requires `github.com/ubgo/sqlb/contrib/migrate` v0.1.25 and `github.com/ubgo/sqlb` v0.1.11 (from v0.1.21 and v0.1.10), the versions an application that also uses ubgo/auth v0.1.25 builds with, so this module's tests run on what applications get. No change to the lease table, the API or behaviour.
+
+### Added
+
+- The lease table's names are checked against the ones entgo.io/ent gives it, so an application that later describes its database with ent renames nothing. They already match: the table `ubgo_lock_leases` is ent's table for the type `UbgoLockLease`, and its key, fence check and (Postgres 18) NOT NULL constraints are the names Postgres gives what ent writes unnamed. Measured with ent v0.14.6's own migrate engine on Postgres 17 and 18; rules and their ent source lines in [docs/design/ent-naming.md](../docs/design/ent-naming.md). **No table, index or constraint is renamed and nothing in your database changes.**
+- `TestEntNames` pins those names on a fresh install (default, custom and schema-qualified tables).
+- Upgrade tests: `TestUpgrade_AReleasedDatabaseIsAFreshInstall` loads a database v0.1.6 migrated and used (`testdata/upgrade/postgres.sql`, made by `testdata/upgrade/gen.sh`) and `TestUpgrade_ALegacyInstallIsAFreshInstall` tables a release up to v0.1.3 made, runs this release's `Migrate`, and requires every lease row intact, no ledger row written and the catalogue of a fresh install line for line; a released lease's next take continues its fence. The same upgrades dumped with `pg_dump --schema-only` are byte-identical to a fresh install on Postgres 17 and 18.
+- The `test pgleaselock` workflow runs on Postgres 16, 17 and 18.
+
 ## [v0.1.6] - 2026-12-10
 
 ### Changed
