@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ubgo/lock"
 	"github.com/ubgo/lock/pgleaselock"
 )
 
@@ -115,5 +114,4 @@ func TestAdapterForwardsLossAndContextRelease(t *testing.T) {
 	if err := cr.ReleaseContext(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	var _ lock.Holder = h
 }

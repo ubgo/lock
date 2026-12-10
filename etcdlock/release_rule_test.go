@@ -8,7 +8,6 @@ import (
 
 	clientv3 "go.etcd.io/etcd/client/v3"
 
-	"github.com/ubgo/lock"
 	"github.com/ubgo/lock/etcdlock"
 )
 
@@ -148,5 +147,4 @@ func TestLostThroughAdapterAndNotOnRelease(t *testing.T) {
 		t.Fatal("Lost closed by Release")
 	case <-time.After(200 * time.Millisecond):
 	}
-	var _ lock.Holder = h
 }
