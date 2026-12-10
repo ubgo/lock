@@ -16,9 +16,9 @@ import (
 // require that this release leaves it exactly as a fresh install of this
 // release would be: the same tables, columns, constraints and indexes under
 // the same names, every lease row intact, and nothing new in the ledger.
-// The names are the ones entgo.io/ent gives the type UbgoLockLease
-// (docs/design/ent-naming.md), so a later move to ent renames nothing;
-// TestEntNames pins them on a fresh install.
+// The names follow the naming convention for the type UbgoLockLease
+// (docs/design/naming-convention.md); TestNamingConvention pins them on a
+// fresh install.
 
 // upgradeFixture is testdata/upgrade/postgres.sql, a database
 // pgleaselock v0.1.6 migrated and used (testdata/upgrade/gen.sh), loaded
@@ -262,14 +262,14 @@ func TestUpgrade_ALegacyInstallIsAFreshInstall(t *testing.T) {
 	requireSameShape(t, schemaShape(t, db, schema, app), freshShape(t))
 }
 
-// TestEntNames pins every name a fresh install gives the lease table to
-// the one entgo.io/ent gives it (docs/design/ent-naming.md): the table is
+// TestNamingConvention pins every name a fresh install gives the lease table
+// to the naming convention (docs/design/naming-convention.md): the table is
 // snake_case of the plural of its type, UbgoLockLease, so ubgo_lock_leases;
-// ent writes its key and its CHECK unnamed and NOT NULL inline, so Postgres
+// its key and its CHECK are written unnamed and NOT NULL inline, so Postgres
 // names them <table>_pkey, <table>_fence_check and, on Postgres 18,
 // <table>_<column>_not_null. A table WithTable names gets the same names
 // on its own name. Nothing else is created: no other index or constraint.
-func TestEntNames(t *testing.T) {
+func TestNamingConvention(t *testing.T) {
 	db, schema, app := withApp(t)
 	var major int
 	if err := db.QueryRow(`SELECT current_setting('server_version_num')::int / 10000`).Scan(&major); err != nil {

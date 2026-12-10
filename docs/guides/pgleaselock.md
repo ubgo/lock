@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS ubgo_lock_leases (
 );
 ```
 
-Its names, the table, `ubgo_lock_leases_pkey` and `ubgo_lock_leases_fence_check`, are the ones [entgo.io/ent](https://entgo.io) gives the type `UbgoLockLease`, so a later move to ent renames nothing ([ent naming](../design/ent-naming.md)).
+Its names, the table, `ubgo_lock_leases_pkey` and `ubgo_lock_leases_fence_check`, follow the naming convention for the type `UbgoLockLease` ([naming convention](../design/naming-convention.md)).
 
 | Call | What it does in SQL |
 |---|---|
