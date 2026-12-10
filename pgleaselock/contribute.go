@@ -5,16 +5,14 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/ubgo/sqlb"
 	"github.com/ubgo/sqlb/contrib/migrate"
-	"github.com/ubgo/sqlb/ddl"
 	"github.com/ubgo/sqlb/pg"
 )
 
 // The lease table in contrib/migrate's auto mode. The table is declared
-// once, below, as the CREATE TABLE a fresh database runs; an application
+// once, in table_lease.go, as the CREATE TABLE a fresh database runs; an application
 // that migrates its own modules with migrate.Auto passes Contribution in
 // that one call, so the whole database is on one ledger, and Migrate is
 // the same call for an application that uses this package alone. A table
@@ -70,41 +68,6 @@ func constraintName(table, column, label string) string {
 		}
 	}
 	return table[:t] + "_" + column[:c] + "_" + label
-}
-
-// leaseTable is the lease table as it stands, the columns and constraints
-// createTableSQL wrote, under the name cfg configures.
-func leaseTable(cfg config) (migrate.Table, error) {
-	if _, err := quoteTable(cfg.table); err != nil {
-		return nil, err
-	}
-	t := splitTable(cfg.table)
-	var (
-		name       = sqlb.Col[string](t, "name")
-		fence      = sqlb.Col[int64](t, "fence")
-		owner      = sqlb.Col[string](t, "owner")
-		expiresAt  = sqlb.Col[*time.Time](t, "expires_at")
-		acquiredAt = sqlb.Col[time.Time](t, "acquired_at")
-		updatedAt  = sqlb.Col[time.Time](t, "updated_at")
-	)
-	fenceCheck := ddl.TableConstraint{Table: t, Name: constraintName(t.Name, "fence", "check")}
-	// IfNotExists keeps the create harmless beside a process of an earlier
-	// release creating the same table at the same moment.
-	return pg.CreateTable(t).IfNotExists().Columns([]ddl.ColumnSpec{
-		// name is the lock key.
-		ddl.Column(name),
-		// fence rises by one on every take and never goes back.
-		ddl.Column(fence),
-		// owner names the holder, for a refused caller's error.
-		ddl.Column(owner).Default(""),
-		// expires_at is NULL once the lease is released.
-		ddl.Column(expiresAt),
-		ddl.Column(acquiredAt),
-		ddl.Column(updatedAt),
-	}).Clause(
-		pg.PrimaryKey(name),
-		pg.Check(fenceCheck, sqlb.Greater(fence, 0)),
-	), nil
 }
 
 // contribution is the lease table configured in cfg as a contribution.

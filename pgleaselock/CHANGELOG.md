@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [v0.1.6] - 2026-12-10
+
+### Changed
+
+- Source layout only: the lease table is declared in its own file, `table_lease.go`, with a comment saying what one row is, one column per line with its type, nullability and default written on that line, then its primary key and its fence check, each with a comment on what it serves. Nothing reaches the database differently: a fresh database's `pg_dump --schema-only` (default table, `WithTable("custom_leases")` and `WithTable("app.Leases")`) and its ledger rows, checksums included, are byte-identical before and after on Postgres 17 and 18; `Generation` stays 1 and `testdata/generations.txt` is unchanged.
+
 ### Added
 
 - `TestSimulation`: a seeded, replayable simulation test (acquire, extend, release, fenced writes, crashes and clock jumps by several workers) that checks every result and the lease row against a model after each step. It catches takeover before expiry, an Extend or Release that ignores the fence, a VerifyTx that does not lock the row, a fence that does not rise, and an Extend that revives an expired lease.
